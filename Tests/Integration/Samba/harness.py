@@ -150,7 +150,7 @@ def verify(container, dialect, protection, password, port, timeout):
         raise RuntimeError("Bad fixture password was not explicitly rejected")
 
 
-def run(dialect, protection, port, timeout, hold):
+def run(dialect, protection, port, timeout, hold, swift_probe=False):
     token = secrets.token_hex(8)
     name = f"usmb-samba-{token}"
     password = secrets.token_hex(24).encode() + b"\n"
@@ -168,6 +168,12 @@ def run(dialect, protection, port, timeout, hold):
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()
         print(f"PASS {version} {dialect}/{protection} SHA256={hashlib.sha256(PAYLOAD).hexdigest()}", flush=True)
+        if swift_probe:
+            env = os.environ.copy()
+            env["USMB_TEST_LOOPBACK_PORT"] = str(port)
+            env["USMB_TEST_EXPECT_DIALECT_MISMATCH"] = "0" if dialect == "SMB2_10" else "1"
+            subprocess.run(("swift", "test", "--filter", "SMB2LiveProbeTests"),
+                           cwd=Path(__file__).resolve().parents[3], env=env, check=True, timeout=180)
         if hold:
             print(f"Endpoint 127.0.0.1:{port}; share fixtures; user WORKGROUP\\\\fixture.")
             print(f"Retrieve the disposable password locally: docker exec {name} cat /usmb/password")
@@ -192,9 +198,13 @@ def main():
     parser.add_argument("--matrix", action="store_true")
     parser.add_argument("--hold", action="store_true")
     parser.add_argument("--print-config", action="store_true")
+    parser.add_argument("--swift-probe", action="store_true", help="Run the real Swift NEGOTIATE probe against a signing fixture")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be a high port (1024–65535)")
+    if args.swift_probe and (args.matrix or args.no_publish or args.hold or args.print_config
+                             or args.protection != "sign"):
+        parser.error("--swift-probe requires a single loopback-published signing case")
     if args.hold and (args.no_publish or args.matrix or args.print_config):
         parser.error("--hold requires one published case")
     if args.matrix and args.print_config:
@@ -207,7 +217,7 @@ def main():
     try:
         print(f"Docker Engine {local_docker()}; image {IMAGE}", flush=True)
         for dialect, protection in CASES if args.matrix else [(args.dialect, args.protection)]:
-            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold)
+            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold, args.swift_probe)
     except (OSError, RuntimeError, subprocess.SubprocessError, EOFError) as err:
         if isinstance(err, subprocess.SubprocessError):
             print("A Docker/Samba operation failed (credential-bearing command diagnostics suppressed).", flush=True)
