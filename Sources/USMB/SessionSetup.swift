@@ -99,7 +99,7 @@ public struct SMB21SigningKey: Sendable {
     public func sign(_ packet: Data) throws -> Data {
         var unsigned = try canonicalPacket(packet)
         let mac = HMAC<SHA256>.authenticationCode(for: unsigned, using: key)
-        unsigned.replaceSubrange(48..<64, with: mac.prefix(16))
+        unsigned.replaceSubrange(48..<64, with: Array(mac).prefix(16))
         return unsigned
     }
 
@@ -111,7 +111,7 @@ public struct SMB21SigningKey: Sendable {
         // CryptoKit validates full HMACs. Complete the candidate with the
         // locally computed suffix so its comparison covers the wire prefix.
         var candidate = received
-        candidate.append(contentsOf: HMAC<SHA256>.authenticationCode(for: unsigned, using: key).suffix(16))
+        candidate.append(contentsOf: Array(HMAC<SHA256>.authenticationCode(for: unsigned, using: key)).suffix(16))
         guard HMAC<SHA256>.isValidAuthenticationCode(candidate, authenticating: unsigned, using: key)
         else { throw USMBError.invalidSignature }
     }
