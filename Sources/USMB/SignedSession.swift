@@ -18,7 +18,14 @@ public actor SMB21SignedSession {
     }
     enum TreeStateError: Error, Equatable { case alreadyConnected, inactiveTree }
     private var activeTree: DiskTree?
-    private enum State: Equatable, Sendable { case open, connectingTree, disconnectingTree, loggingOff, closed }
+    struct ReadFile: Equatable, Sendable {
+        let size: UInt64
+        fileprivate let id: SMB2ReadFileID
+        fileprivate let generation: UUID
+    }
+    enum FileStateError: Error, Equatable { case alreadyOpen, inactiveFile }
+    private var activeFile: ReadFile?
+    private enum State: Equatable, Sendable { case open, connectingTree, disconnectingTree, fileOperation, loggingOff, closed }
     private var state = State.open
 
     private init(negotiation: SMB2Negotiation, sessionID: UInt64, transport: any SMB2Transport,
@@ -126,6 +133,7 @@ public actor SMB21SignedSession {
     func disconnectDisk(_ tree: DiskTree) async throws {
         try requireIdle()
         guard activeTree == tree else { throw TreeStateError.inactiveTree }
+        guard activeFile == nil else { throw FileStateError.alreadyOpen }
         state = .disconnectingTree
         do {
             let request = SMB2TreeDisconnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
@@ -141,13 +149,76 @@ public actor SMB21SignedSession {
         }
     }
 
+    func openReadOnly(_ path: SMB2ReadOnlyPath, on tree: DiskTree) async throws -> ReadFile {
+        try requireIdle()
+        guard activeTree == tree else { throw TreeStateError.inactiveTree }
+        guard activeFile == nil else { throw FileStateError.alreadyOpen }
+        state = .fileOperation
+        do {
+            let operation = SMB2ReadOnlyOpen(exchange: try fileExchange(tree), path: path)
+            let reply = try await transport.exchange(operation.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let result = try operation.decode(reply, using: key)
+            remainingCredits += Int(result.credits)
+            let file = ReadFile(size: result.size, id: result.id, generation: UUID())
+            activeFile = file
+            state = .open
+            return file
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    func read(_ file: ReadFile, offset: UInt64, count: Int) async throws -> Data {
+        try requireIdle()
+        guard let tree = activeTree, activeFile == file else { throw FileStateError.inactiveFile }
+        guard count > 0, count <= Int(min(negotiation.maxReadSize, UInt32(SMB2BoundedRead.maximumChunk))),
+              offset <= UInt64.max - UInt64(count) else { throw SMB2ReadWireError.invalidRange }
+        state = .fileOperation
+        do {
+            let operation = try SMB2BoundedRead(exchange: fileExchange(tree), file: file.id, offset: offset, count: count)
+            let reply = try await transport.exchange(operation.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let result = try operation.decode(reply, using: key)
+            remainingCredits += Int(result.credits)
+            state = .open
+            return result.data
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    func closeFile(_ file: ReadFile) async throws {
+        try requireIdle()
+        guard let tree = activeTree, activeFile == file else { throw FileStateError.inactiveFile }
+        state = .fileOperation
+        do {
+            let operation = SMB2ReadFileClose(exchange: try fileExchange(tree), file: file.id)
+            let reply = try await transport.exchange(operation.encode(using: key))
+            try checkReply(while: .fileOperation)
+            remainingCredits += Int(try operation.decode(reply, using: key))
+            activeFile = nil
+            state = .open
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    private func fileExchange(_ tree: DiskTree) throws -> SMB2ReadExchange {
+        SMB2ReadExchange(messageID: try reserveRequest(), sessionID: sessionID,
+                         treeID: tree.treeID, supportsMultiCredit: supportsMultiCredit)
+    }
+
     private var supportsMultiCredit: Bool { negotiation.capabilities.contains(.largeMTU) }
 
     private func requireIdle() throws {
         switch state {
         case .open: return
         case .closed: throw USMBError.transportClosed
-        case .connectingTree, .disconnectingTree, .loggingOff: throw USMBError.transportBusy
+        case .connectingTree, .disconnectingTree, .fileOperation, .loggingOff: throw USMBError.transportBusy
         }
     }
 
@@ -200,6 +271,7 @@ public actor SMB21SignedSession {
         guard state != .closed else { return }
         state = .closed
         activeTree = nil
+        activeFile = nil
         await transport.close()
     }
 }
