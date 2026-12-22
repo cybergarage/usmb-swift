@@ -31,56 +31,66 @@ final class SMB2LiveAuthTests: XCTestCase {
             XCTFail("The explicitly scoped endpoint allowed another share")
         } catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongShare) }
         let disk = try await session.connectDisk(endpoint.path)
-        XCTAssertNotEqual(disk.treeID, 0)
-        let root = try await session.openDirectory(nil, on: disk)
-        let rootEntries = try await list(root, via: session).entries
-        XCTAssertEqual(rootEntries.first(where: { $0.name == "nested" })?.isDirectory, true)
-        try await session.closeDirectory(root)
-        let nested = try await session.openDirectory(SMB2ReadOnlyPath(components: ["nested"]), on: disk)
-        let nestedEntries = try await list(nested, via: session).entries
-        XCTAssertEqual(nestedEntries.map(\.name), ["sample.txt"])
-        XCTAssertEqual(nestedEntries.first?.isDirectory, false)
-        try await session.closeDirectory(nested)
-        let paged = try await session.openDirectory(SMB2ReadOnlyPath(components: ["paged"]), on: disk)
-        let listed = try await list(paged, via: session)
-        XCTAssertGreaterThan(listed.pages, 1)
-        XCTAssertEqual(listed.entries.map(\.name).sorted(), (0..<20).map { String(format: "entry-%02d.txt", $0) })
-        try await session.closeDirectory(paged)
-        let fixturePath = try SMB2ReadOnlyPath(components: ["nested", "sample.txt"])
-        let file = try await session.openReadOnly(fixturePath, on: disk)
-        let bytes = try await session.read(file, offset: 0, count: 4096)
-        XCTAssertEqual(bytes, Data("uSMB interoperability fixture\n".utf8))
-        XCTAssertEqual(file.size, UInt64(bytes.count))
-        let eof = try await session.read(file, offset: UInt64(bytes.count), count: 1)
-        XCTAssertTrue(eof.isEmpty)
-        try await session.closeFile(file)
         try await session.disconnectDisk(disk)
         try await session.logoff()
+
+        let target = try SMB21ReadOnlyClient.Endpoint(host: "127.0.0.1", port: port, share: "fixtures",
+                                                      trust: .callerTrustsThisEndpoint)
+        let credentials = try SMB21ReadOnlyClient.Credentials(user: "fixture", domain: "WORKGROUP", password: password)
+        let client = try await SMB21ReadOnlyClient.connect(to: target, credentials: credentials)
+        let root = try await client.openDirectory()
+        let rootEntries = try await list(root, via: client).entries
+        XCTAssertEqual(rootEntries.first(where: { $0.name == "nested" })?.isDirectory, true)
+        try await client.closeDirectory(root)
+        let nested = try await client.openDirectory(components: ["nested"])
         do {
-            try await session.logoff()
-            XCTFail("The successfully logged-off session was not closed")
-        } catch let error as USMBError {
-            XCTAssertEqual(error, .transportClosed)
-        }
+            _ = try await client.nextPage(root)
+            XCTFail("A stale directory was accepted")
+        } catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .inactiveDirectory) }
+        let nestedEntries = try await list(nested, via: client).entries
+        XCTAssertEqual(nestedEntries.map(\.name), ["sample.txt"])
+        XCTAssertEqual(nestedEntries.first?.isDirectory, false)
+        try await client.closeDirectory(nested)
+        let paged = try await client.openDirectory(components: ["paged"])
+        let listed = try await list(paged, via: client)
+        XCTAssertGreaterThan(listed.pages, 1)
+        XCTAssertEqual(listed.entries.map(\.name).sorted(), (0..<20).map { String(format: "entry-%02d.txt", $0) })
+        try await client.closeDirectory(paged)
+
+        let fixturePath = ["nested", "sample.txt"]
+        let stat = try await client.fileMetadata(components: fixturePath)
+        let bytes = try await client.read(components: fixturePath, offset: 0, maximumBytes: 4096)
+        XCTAssertEqual(bytes.data, Data("uSMB interoperability fixture\n".utf8))
+        XCTAssertEqual(stat.size, UInt64(bytes.data.count))
+        XCTAssertEqual(bytes.fileSizeAtOpen, stat.size)
+        let eof = try await client.read(components: fixturePath, offset: stat.size, maximumBytes: 1)
+        XCTAssertTrue(eof.data.isEmpty)
+        _ = try await client.openDirectory() // disconnect closes this before the tree.
+        try await client.disconnect()
+        try await client.disconnect()
+        do {
+            _ = try await client.openDirectory()
+            XCTFail("The gracefully disconnected client remained open")
+        } catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .closed) }
 
         let wrong = String(repeating: password.first == "0" ? "1" : "0", count: 48)
         do {
-            _ = try await SMB21SignedSession.connectExplicitNTLM(to: endpoint,
-                                                                  credentials: fixtureNTLMCredentials(wrong))
+            let wrongCredentials = try SMB21ReadOnlyClient.Credentials(user: "fixture", domain: "WORKGROUP", password: wrong)
+            _ = try await SMB21ReadOnlyClient.connect(to: target, credentials: wrongCredentials)
             XCTFail("Samba unexpectedly accepted the wrong fixture password")
         } catch let error as USMBError {
             XCTAssertEqual(error, .serverStatus(.init(rawValue: 0xc000006d)))
         }
     }
 
-    private func list(_ directory: SMB21SignedSession.Directory, via session: SMB21SignedSession)
-        async throws -> (entries: [SMB2DirectoryEntry], pages: Int) {
-        var entries: [SMB2DirectoryEntry] = []
+    private func list(_ directory: SMB21ReadOnlyClient.Directory, via client: SMB21ReadOnlyClient)
+        async throws -> (entries: [SMB21ReadOnlyClient.DirectoryEntry], pages: Int) {
+        var entries: [SMB21ReadOnlyClient.DirectoryEntry] = []
         for index in 0..<10 { // Fixture has only 20 synthetic entries at most.
-            let page = try await session.nextDirectoryPage(directory, maximumBytes: 576)
+            let page = try await client.nextPage(directory, maximumBytes: 576)
             entries.append(contentsOf: page.entries)
             if page.finished {
-                let cachedEnd = try await session.nextDirectoryPage(directory, maximumBytes: 576)
+                let cachedEnd = try await client.nextPage(directory, maximumBytes: 576)
                 XCTAssertTrue(cachedEnd.finished)
                 XCTAssertTrue(cachedEnd.entries.isEmpty)
                 return (entries, index)
