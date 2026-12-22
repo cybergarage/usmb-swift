@@ -5,6 +5,24 @@ import XCTest
 
 @MainActor
 final class SMB2LiveProbeTests: XCTestCase {
+    func testSamba311Negotiation() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["USMB_TEST_EXPECT_DIALECT_MISMATCH"] == "1",
+              let rawPort = env["USMB_TEST_LOOPBACK_PORT"] else {
+            throw XCTSkip("Run --swift-probe against the isolated SMB3_11 signing fixture")
+        }
+        let port = try XCTUnwrap(UInt16(rawPort))
+        guard port >= 1024 else { return XCTFail("Fixture port must be a high port") }
+        let transport = try SMB2NetworkTransport(host: "127.0.0.1", port: port)
+        // Samba 4.25.3 does not select the exact Microsoft AES-GMAC
+        // identifier offered by this restricted probe. Do not silently assume CMAC.
+        let expected: UInt16 = env["USMB_TEST_PROTECTION"] == "sign" ? 2 : 8
+        do {
+            _ = try await SMB311Negotiator.probe(over: transport)
+            XCTFail("The pinned Samba fixture unexpectedly negotiated the restricted suite")
+        } catch { XCTAssertEqual(error as? SMB311NegotiateError, .missingContext(expected)) }
+    }
+
     func testSambaNegotiate() async throws {
         guard let rawPort = ProcessInfo.processInfo.environment["USMB_TEST_LOOPBACK_PORT"] else {
             throw XCTSkip("Run the isolated Samba harness with --swift-probe")
