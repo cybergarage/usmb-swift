@@ -103,6 +103,20 @@ final class SMB2LiveAuthTests: XCTestCase {
         XCTAssertNotEqual(session.sessionID, 0)
         let disk = try await session.connectDisk(SMB2SharePath(server: "127.0.0.1", share: "fixtures"))
         XCTAssertNotEqual(disk.treeID, 0)
+        let root = try await session.openDirectory(nil, on: disk)
+        let rootEntries = try await list(root, via: session).entries
+        XCTAssertEqual(rootEntries.first(where: { $0.name == "nested" })?.isDirectory, true)
+        try await session.closeDirectory(root)
+        let nested = try await session.openDirectory(SMB2ReadOnlyPath(components: ["nested"]), on: disk)
+        let nestedEntries = try await list(nested, via: session).entries
+        XCTAssertEqual(nestedEntries.map(\.name), ["sample.txt"])
+        XCTAssertEqual(nestedEntries.first?.isDirectory, false)
+        try await session.closeDirectory(nested)
+        let paged = try await session.openDirectory(SMB2ReadOnlyPath(components: ["paged"]), on: disk)
+        let listed = try await list(paged, via: session)
+        XCTAssertGreaterThan(listed.pages, 1)
+        XCTAssertEqual(listed.entries.map(\.name).sorted(), (0..<20).map { String(format: "entry-%02d.txt", $0) })
+        try await session.closeDirectory(paged)
         let fixturePath = try SMB2ReadOnlyPath(components: ["nested", "sample.txt"])
         let file = try await session.openReadOnly(fixturePath, on: disk)
         let bytes = try await session.read(file, offset: 0, count: 4096)
@@ -129,6 +143,23 @@ final class SMB2LiveAuthTests: XCTestCase {
         } catch let error as USMBError {
             XCTAssertEqual(error, .serverStatus(.init(rawValue: 0xc000006d)))
         }
+    }
+
+    private func list(_ directory: SMB21SignedSession.Directory, via session: SMB21SignedSession)
+        async throws -> (entries: [SMB2DirectoryEntry], pages: Int) {
+        var entries: [SMB2DirectoryEntry] = []
+        for index in 0..<10 { // Fixture has only 20 synthetic entries at most.
+            let page = try await session.nextDirectoryPage(directory, maximumBytes: 576)
+            entries.append(contentsOf: page.entries)
+            if page.finished {
+                let cachedEnd = try await session.nextDirectoryPage(directory, maximumBytes: 576)
+                XCTAssertTrue(cachedEnd.finished)
+                XCTAssertTrue(cachedEnd.entries.isEmpty)
+                return (entries, index)
+            }
+        }
+        XCTFail("Fixture did not finish pagination")
+        return (entries, 10)
     }
 
     private func readDisposablePassword(_ path: String) throws -> String {
