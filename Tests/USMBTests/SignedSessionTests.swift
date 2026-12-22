@@ -58,6 +58,68 @@ final class SignedSessionTests: XCTestCase {
         return writer.data
     }
 
+    #if canImport(Network)
+    private func publicClient(with replies: [Data], pauseAt: Int? = nil)
+        async throws -> (SMB21ReadOnlyClient, SessionFixture) {
+        let key = try SMB21SigningKey(Data(0..<16))
+        let transport = SessionFixture(replies: [negotiation(), try key.sign(setup(1)),
+            try key.sign(treeReply(.treeConnect, 2))] + replies, pauseAt: pauseAt)
+        let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
+        let tree = try await session.connectDisk(SMB2SharePath(server: "127.0.0.1", share: "fixtures"))
+        return (SMB21ReadOnlyClient(session: session, tree: tree), transport)
+    }
+
+    func testReadOnlyClientRejectsInvalidInputsAndUnsignedWire() async throws {
+        XCTAssertThrowsError(try SMB21ReadOnlyClient.Endpoint(
+            host: "127.0.0.1", port: 445, share: "fixtures", trust: .requireIndependentServerIdentity)) {
+            XCTAssertEqual($0 as? SMB21ReadOnlyError, .unsupportedTrust)
+        }
+        XCTAssertThrowsError(try SMB21ReadOnlyClient.Endpoint(
+            host: "127.0.0.1", port: 0, share: "fixtures", trust: .callerTrustsThisEndpoint)) {
+            XCTAssertEqual($0 as? SMB21ReadOnlyError, .invalidEndpoint)
+        }
+        let credentials = try SMB21ReadOnlyClient.Credentials(user: "SyntheticUser", domain: "", password: "test-secret")
+        XCTAssertEqual(Mirror(reflecting: credentials).children.count, 0)
+        XCTAssertFalse(String(reflecting: credentials).contains("test-secret"))
+        let (client, transport) = try await publicClient(with: [treeReply(.create, 3)])
+        do { _ = try await client.fileMetadata(components: ["..", "outside"]); XCTFail("expected invalid path") }
+        catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .invalidPath) }
+        do { _ = try await client.read(components: ["file"], offset: .max, maximumBytes: 1); XCTFail("expected range rejection") }
+        catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .invalidRange) }
+        let before = await transport.requests.count
+        XCTAssertEqual(before, 3)
+        do { _ = try await client.fileMetadata(components: ["file"]); XCTFail("unexpected unsigned result") }
+        catch { XCTAssertEqual(error as? USMBError, .invalidSignature) }
+        do { _ = try await client.openDirectory(); XCTFail("client reused a failed connection") }
+        catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .closed) }
+        let closes = await transport.closes
+        XCTAssertEqual(closes, 1)
+    }
+
+    func testReadOnlyClientCancellationClosesAndPreventsConcurrentOperation() async throws {
+        let (client, transport) = try await publicClient(with: [treeReply(.create, 3)], pauseAt: 4)
+        let opening = Task { try await client.openDirectory() }
+        for _ in 0..<200 {
+            if await transport.isPaused { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let paused = await transport.isPaused
+        XCTAssertTrue(paused)
+        if paused {
+            do { _ = try await client.openDirectory(); XCTFail("expected busy rejection") }
+            catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .busy) }
+        }
+        opening.cancel()
+        await transport.release()
+        do { _ = try await opening.value; XCTFail("cancellation published a directory") }
+        catch { XCTAssertTrue(error is CancellationError) }
+        let closes = await transport.closes
+        let sent = await transport.requests.count
+        XCTAssertEqual(closes, 1)
+        XCTAssertEqual(sent, 4)
+    }
+    #endif
+
     func testDiskTreeSequentialIDsAndStaleHandleRejection() async throws {
         let key = try SMB21SigningKey(Data(0..<16))
         let transport = SessionFixture(replies: [

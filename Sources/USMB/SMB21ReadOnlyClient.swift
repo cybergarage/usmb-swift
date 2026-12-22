@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: Apache-2.0
+#if canImport(Network) && canImport(CryptoKit)
+import Foundation
+
+/// Errors for local client validation and lifecycle. Wire/server errors may
+/// also be returned and invalidate the connection.
+public enum SMB21ReadOnlyError: Error, Equatable, Sendable {
+    case invalidEndpoint, unsupportedTrust, invalidCredentials, invalidPath, invalidRange
+    case busy, closed, directoryAlreadyOpen, inactiveDirectory
+}
+
+/// One SMB 2.1 direct disk share, with signing required for every operation.
+/// There is no discovery, alternate protocol, credential storage, or write API.
+public actor SMB21ReadOnlyClient {
+    public enum EndpointTrust: Sendable {
+        /// Supply only a host, port and share you control or independently trust.
+        /// NTLM does not itself independently authenticate the server's identity.
+        case callerTrustsThisEndpoint
+        case requireIndependentServerIdentity
+    }
+
+    public struct Endpoint: Sendable {
+        public let host: String
+        public let port: UInt16
+        public let share: String
+        fileprivate let internalEndpoint: ExplicitNTLMEndpoint
+
+        public init(host: String, port: UInt16, share: String, trust: EndpointTrust) throws {
+            guard case .callerTrustsThisEndpoint = trust else { throw SMB21ReadOnlyError.unsupportedTrust }
+            do {
+                internalEndpoint = try ExplicitNTLMEndpoint(host: host, port: port, share: share,
+                                                            trust: .callerTrustsThisEndpoint)
+            } catch { throw SMB21ReadOnlyError.invalidEndpoint }
+            self.host = host; self.port = port; self.share = share
+        }
+    }
+
+    /// A one-connection credential passed by the caller. No Codable support,
+    /// persistence or diagnostic reflection is provided.
+    public struct Credentials: Sendable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+        fileprivate let value: ExplicitNTLMCredentials
+
+        public init(user: String, domain: String, password: String) throws {
+            do { value = try ExplicitNTLMCredentials(user: user, domain: domain, password: password) }
+            catch { throw SMB21ReadOnlyError.invalidCredentials }
+        }
+
+        public var description: String { "SMB21ReadOnlyClient.Credentials(<redacted>)" }
+        public var debugDescription: String { description }
+        public var customMirror: Mirror { Mirror(self, children: [:]) }
+    }
+
+    /// An opaque handle scoped to the client that opened it.
+    public struct Directory: Sendable, Equatable {
+        fileprivate let handle: SMB21SignedSession.Directory
+    }
+
+    public struct DirectoryEntry: Equatable, Sendable {
+        public let name: String
+        public let isDirectory: Bool
+        public let size: UInt64
+    }
+
+    public struct DirectoryPage: Equatable, Sendable {
+        public let entries: [DirectoryEntry]
+        public let finished: Bool
+    }
+
+    public struct FileMetadata: Equatable, Sendable {
+        /// File size observed when this operation opened the file.
+        public let size: UInt64
+    }
+
+    public struct FileRead: Equatable, Sendable {
+        public let data: Data
+        public let fileSizeAtOpen: UInt64
+    }
+
+    private enum State: Equatable { case idle, busy, closed }
+    private let session: SMB21SignedSession
+    private let tree: SMB21SignedSession.DiskTree
+    private var state = State.idle
+    private var directory: Directory?
+    public nonisolated let maximumReadBytes: Int
+    public nonisolated let maximumDirectoryPageBytes: Int
+
+    init(session: SMB21SignedSession, tree: SMB21SignedSession.DiskTree) {
+        self.session = session; self.tree = tree
+        maximumReadBytes = min(Int(session.negotiation.maxReadSize), SMB2BoundedRead.maximumChunk)
+        maximumDirectoryPageBytes = min(Int(session.negotiation.maxTransactionSize), SMB2QueryDirectory.bufferSize)
+    }
+
+    /// Explicit SMB 2.1/NTLMv2 only, to the exact supplied endpoint. The
+    /// server must support signing; no unsigned or SMB3 fallback is made.
+    public static func connect(to endpoint: Endpoint, credentials: Credentials) async throws -> SMB21ReadOnlyClient {
+        try Task.checkCancellation()
+        let session = try await SMB21SignedSession.connectExplicitNTLM(to: endpoint.internalEndpoint,
+                                                                      credentials: credentials.value)
+        do {
+            let tree = try await session.connectDisk(endpoint.internalEndpoint.path)
+            try Task.checkCancellation()
+            return SMB21ReadOnlyClient(session: session, tree: tree)
+        } catch {
+            await session.close()
+            throw error
+        }
+    }
+
+    /// Empty components select the share root. One directory can be open
+    /// at a time; close it before opening a file or another directory.
+    public func openDirectory(components: [String] = []) async throws -> Directory {
+        try requireIdle()
+        guard directory == nil else { throw SMB21ReadOnlyError.directoryAlreadyOpen }
+        let path: SMB2ReadOnlyPath? = components.isEmpty ? nil : try Self.path(components)
+        state = .busy
+        let handle = try await perform {
+            try await self.session.openDirectory(path, on: self.tree)
+        }
+        try finishOperation()
+        let opened = Directory(handle: handle)
+        directory = opened
+        return opened
+    }
+
+    /// Requests at most one bounded page. An empty page is not end-of-list
+    /// unless `finished` is true (e.g. dot and reparse entries are filtered).
+    public func nextPage(_ handle: Directory, maximumBytes: Int? = nil) async throws -> DirectoryPage {
+        try requireIdle()
+        guard directory == handle else { throw SMB21ReadOnlyError.inactiveDirectory }
+        let limit = maximumBytes ?? maximumDirectoryPageBytes
+        guard limit >= 576, limit <= maximumDirectoryPageBytes
+        else { throw SMB21ReadOnlyError.invalidRange }
+        state = .busy
+        let page = try await perform {
+            try await self.session.nextDirectoryPage(handle.handle, maximumBytes: limit)
+        }
+        try finishOperation()
+        return DirectoryPage(entries: page.entries.map {
+            DirectoryEntry(name: $0.name, isDirectory: $0.isDirectory, size: $0.size)
+        }, finished: page.finished)
+    }
+
+    public func closeDirectory(_ handle: Directory) async throws {
+        try requireIdle()
+        guard directory == handle else { throw SMB21ReadOnlyError.inactiveDirectory }
+        state = .busy
+        try await perform {
+            try await self.session.closeDirectory(handle.handle)
+        }
+        try finishOperation()
+        directory = nil
+    }
+
+    /// Opens an existing regular file read-only, observes size, and closes it.
+    public func fileMetadata(components: [String]) async throws -> FileMetadata {
+        try requireFileSlot()
+        let path = try Self.path(components)
+        state = .busy
+        let metadata = try await perform {
+            let file = try await self.session.openReadOnly(path, on: self.tree)
+            try await self.session.closeFile(file)
+            return FileMetadata(size: file.size)
+        }
+        try finishOperation()
+        return metadata
+    }
+
+    /// Opens an existing regular file read-only, reads at most one chunk,
+    /// then closes it. An empty result is EOF; a short nonempty read alone
+    /// does not necessarily establish EOF. Reopening can observe file changes.
+    public func read(components: [String], offset: UInt64, maximumBytes: Int) async throws -> FileRead {
+        try requireFileSlot()
+        guard (1...maximumReadBytes).contains(maximumBytes), offset <= UInt64.max - UInt64(maximumBytes)
+        else { throw SMB21ReadOnlyError.invalidRange }
+        let path = try Self.path(components)
+        state = .busy
+        let result = try await perform {
+            let file = try await self.session.openReadOnly(path, on: self.tree)
+            let bytes = try await self.session.read(file, offset: offset, count: maximumBytes)
+            try await self.session.closeFile(file)
+            return FileRead(data: bytes, fileSizeAtOpen: file.size)
+        }
+        try finishOperation()
+        return result
+    }
+
+    /// Gracefully closes any open directory, then sends signed disconnect
+    /// and logoff. Use `close()` to abort an in-flight operation immediately.
+    public func disconnect() async throws {
+        if state == .closed { return }
+        try requireIdle()
+        let active = directory
+        state = .busy
+        try await perform {
+            if let active { try await self.session.closeDirectory(active.handle) }
+            try await self.session.disconnectDisk(self.tree)
+            try await self.session.logoff()
+        }
+        try finishOperation()
+        directory = nil
+        state = .closed
+    }
+
+    public func close() async {
+        state = .closed
+        directory = nil
+        await session.close()
+    }
+
+    private static func path(_ components: [String]) throws -> SMB2ReadOnlyPath {
+        do { return try SMB2ReadOnlyPath(components: components) }
+        catch { throw SMB21ReadOnlyError.invalidPath }
+    }
+
+    private func requireIdle() throws {
+        switch state {
+        case .idle: return
+        case .busy: throw SMB21ReadOnlyError.busy
+        case .closed: throw SMB21ReadOnlyError.closed
+        }
+    }
+
+    private func requireFileSlot() throws {
+        try requireIdle()
+        guard directory == nil else { throw SMB21ReadOnlyError.directoryAlreadyOpen }
+    }
+
+    // Keep the busy state through any hop back to the caller, then commit
+    // actor-local handles and release it without an intervening suspension.
+    private func finishOperation() throws {
+        guard state == .busy else { throw SMB21ReadOnlyError.closed }
+        state = .idle
+    }
+
+    private func perform<T: Sendable>(_ block: @Sendable () async throws -> T) async throws -> T {
+        do {
+            guard state == .busy else { throw SMB21ReadOnlyError.closed }
+            try Task.checkCancellation()
+            let result = try await block()
+            try Task.checkCancellation()
+            guard state == .busy else { throw SMB21ReadOnlyError.closed }
+            return result
+        } catch {
+            await close()
+            throw error
+        }
+    }
+}
+#endif
