@@ -43,7 +43,7 @@ final class SMB311LiveAuthTests: XCTestCase {
 
     private func exercise(_ transport: any SMB2Transport, password: String, helper: String,
                           tamperEncryptedReply: Bool = false) async throws {
-        let provider = FixtureNTLMProvider(password: password)
+        let provider = ExplicitNTLMProvider(credentials: try fixtureNTLMCredentials(password))
         do {
             let request = SMB311NegotiateRequest(signingProfile: .aes128CMAC)
             let rawNegotiate = try await transport.exchange(request.packet)
