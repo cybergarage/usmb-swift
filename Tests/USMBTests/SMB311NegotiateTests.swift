@@ -28,6 +28,24 @@ final class SMB311NegotiateTests: XCTestCase {
                           result.preauthenticationHash)
     }
 
+    func testExplicitCMACNoImplicitGMACFallback() throws {
+        let requested = try request()
+        let cmac = try SMB311NegotiateRequest(clientID: requested.clientID, messageID: requested.messageID,
+                                             salt: Data(0..<32), signingProfile: .aes128CMAC)
+        XCTAssertEqual(cmac.packet.suffix(2), Data([1, 0]))
+        var explicit = response; explicit[186] = 1
+        let accepted = try SMB311Negotiation(decoding: explicit, request: cmac)
+        XCTAssertEqual(accepted.signingProfile, .aes128CMAC)
+        XCTAssertTrue(accepted.explicitSigningSelection)
+        XCTAssertThrowsError(try SMB311Negotiation(decoding: explicit, request: requested))
+        XCTAssertThrowsError(try SMB311Negotiation(decoding: response, request: cmac))
+        var absent = response.prefix(176); absent[70] = 2
+        let standard = try SMB311Negotiation(decoding: absent, request: cmac)
+        XCTAssertFalse(standard.explicitSigningSelection)
+        XCTAssertEqual(standard.signingProfile, .aes128CMAC)
+        XCTAssertThrowsError(try SMB311Negotiation(decoding: absent, request: requested))
+    }
+
     func testMalformedAndUnsupportedNegotiation() throws {
         let req = try request()
         func verify(_ packet: Data, error: any Error) {

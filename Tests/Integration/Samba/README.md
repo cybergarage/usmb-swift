@@ -57,3 +57,5 @@ python3 harness.py --dialect SMB3_11 --protection encrypt --swift-probe
 ```
 
 Both cases verify that the SMB 2.1 probe rejects the SMB 3.1.1-only server. They also verify the separate SMB 3.1.1 probe fails closed when the pinned Samba does not select the exact required profile: the signing fixture omits encryption, and the encryption fixture omits a matching signing context. Synthetic XCTest fixtures validate the positive negotiation response and SHA-512 state. This does not test an authenticated or encrypted SMB 3.1.1 session.
+
+The SMB3.1.1 encryption fixture also probes a **separately selected** AES-CMAC profile (AES-128-GCM encryption, SHA-512 preauthentication). This is a negotiation-only compatibility experiment: absence of a signing context defaults to CMAC under MS-SMB2 §3.1.4.1 only because the request explicitly offers CMAC, never after a GMAC failure. No CMAC cryptographic implementation or SMB3 authenticated session is provided.
