@@ -1,0 +1,33 @@
+# Isolated Samba interoperability fixture
+
+This developer-only harness is part of [#2](https://github.com/cybergarage/usmb-swift/issues/2). Nothing is linked to or required by the shipped Swift package. It uses a digest-pinned [Samba-in-Kubernetes Fedora image](https://github.com/samba-in-kubernetes/samba-container/blob/master/images/server/Containerfile.fedora) containing Samba and its reference client. The OCI index in `image.lock` includes linux/amd64 and linux/arm64. Each successful run records the actual `smbd --version`, dialect, protection profile, and fixture hash. Review the pinned image and patch level before first use and pin a new digest deliberately when updating.
+
+## Run
+
+Python 3.9+ and local Docker Engine 28+ with a Unix-socket context are required. Do not point this script at a remote daemon. A modern Engine is required because [older releases can expose loopback-published ports to nearby hosts](https://docs.docker.com/engine/network/port-publishing/). Run only on a trusted development machine; local Docker users can inspect containers.
+
+```sh
+cd Tests/Integration/Samba
+python3 -B -m unittest -v
+python3 harness.py --print-config --dialect SMB3_11 --protection encrypt
+python3 harness.py --matrix --no-publish
+python3 harness.py --dialect SMB3_11 --protection encrypt --hold
+```
+
+- Default: SMB 3.1.1 with encryption required; host port `127.0.0.1:10445`. Use `--port` to select a different high port. The host probe checks the mapping and TCP reachability; in-container probes run the reference SMB client.
+- `--no-publish`: the container has no attached external network (`--network none`), and reference probes use container loopback. Recommended for CI. The image may need to be pulled before the first run; use the immutable reference in `image.lock`.
+- `--matrix`: runs seven cases serially. Signing is mandatory throughout; the signing-only profile disables encryption to isolate the signing path. The encryption profile requires encryption globally. This does not require an encrypted request also to carry a standalone SMB signature. SMB1, guest access, NTLMv1, and SMB2.1 encryption are not included.
+- `--hold`: keeps one tested instance alive for a local Swift client or simulator, and prints how to retrieve the generated credential explicitly. The account is `WORKGROUP\fixture`, the share is `fixtures`, and the test file is `nested/sample.txt`. Use the disposable password only against this instance; do not copy it into logs or CI transcripts. An actual iPhone cannot reach a Mac’s loopback address. Any physical-device test needs a separately authorized, isolated-network design.
+
+| Dialect | Signing-only | Encryption required |
+| --- | --- | --- |
+| SMB 2.1 (`SMB2_10`) | Yes | Unsupported |
+| SMB 3.0 (`SMB3_00`) | Yes | Yes |
+| SMB 3.0.2 (`SMB3_02`) | Yes | Yes |
+| SMB 3.1.1 (`SMB3_11`) | Yes | Yes |
+
+Startup runs `testparm` and waits for an authenticated directory listing. The reference test retrieves the synthetic file and compares every byte, verifies that a write is refused and no new file exists, and checks that a new wrong password is rejected. Passes are Samba baseline checks, not Swift client results. Recording a live client’s negotiated session metadata with `smbstatus --json` and adding GSS/platform gates remain follow-up work.
+
+No host data is mounted. No external authentication service, published discovery port, permanent account, or real credential is needed. Container IDs and labels are unique; cleanup only removes the matching test container and its anonymous volume. A forcibly killed Python process or stopped daemon may interrupt cleanup. Inspect remaining resources with `docker ps -a --filter label=org.cybergarage.usmb.harness`, then verify the label and remove only the named fixture with `docker rm -f -v <name>`.
+
+References: [Samba server configuration](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html), [smbclient](https://www.samba.org/samba/docs/current/man-html/smbclient.1.html), [smbpasswd](https://www.samba.org/samba/docs/current/man-html/smbpasswd.8.html).
