@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 #if canImport(Network) && os(macOS)
+import CryptoKit
 import Darwin
 import Foundation
 import XCTest
 @testable import USMB
 
-enum FixtureError: Error { case invalidCredentialFile }
+enum FixtureError: Error { case invalidCredentialFile, unexpectedEOF }
 
 func fixtureNTLMCredentials(_ password: String) throws -> ExplicitNTLMCredentials {
     try ExplicitNTLMCredentials(user: "fixture", domain: "WORKGROUP", password: password)
@@ -81,6 +82,64 @@ final class SMB2LiveAuthTests: XCTestCase {
         } catch let error as USMBError {
             XCTAssertEqual(error, .serverStatus(.init(rawValue: 0xc000006d)))
         }
+    }
+
+    func testSambaPublicClientStreamsLargeUnicodeFileAndFailsClosedOnAccessDenied() async throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let file = env["USMB_TEST_AUTH_FILE"], let portText = env["USMB_TEST_LOOPBACK_PORT"]
+        else { throw XCTSkip("Run the isolated Samba harness with --swift-auth") }
+        guard let port = UInt16(portText), port >= 1024 else { return XCTFail("Invalid fixture port") }
+        let password = try readDisposablePassword(file)
+        let endpoint = try SMB21ReadOnlyClient.Endpoint(host: "127.0.0.1", port: port, share: "fixtures",
+                                                        trust: .callerTrustsThisEndpoint)
+        let credentials = try SMB21ReadOnlyClient.Credentials(user: "fixture", domain: "WORKGROUP", password: password)
+        let client = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
+        do {
+            let unicodeDirectory = try await client.openDirectory(components: ["media", "日本語"])
+            let listed = try await list(unicodeDirectory, via: client)
+            XCTAssertEqual(listed.entries.map(\.name), ["標本.bin"])
+            XCTAssertEqual(listed.entries.first?.size, 1_048_699)
+            try await client.closeDirectory(unicodeDirectory)
+
+            let path = ["media", "日本語", "標本.bin"]
+            let metadata = try await client.fileMetadata(components: path)
+            XCTAssertEqual(metadata.size, 1_048_699)
+            let maxChunk = min(61_440, client.maximumReadBytes)
+            var hasher = SHA256()
+            var offset: UInt64 = 0
+            var nonemptyChunks = 0
+            while offset < metadata.size {
+                let chunk = try await client.read(components: path, offset: offset, maximumBytes: maxChunk)
+                XCTAssertEqual(chunk.fileSizeAtOpen, metadata.size)
+                XCTAssertLessThanOrEqual(chunk.data.count, maxChunk)
+                guard !chunk.data.isEmpty else { throw FixtureError.unexpectedEOF }
+                hasher.update(data: chunk.data)
+                offset += UInt64(chunk.data.count)
+                nonemptyChunks += 1
+            }
+            XCTAssertEqual(offset, metadata.size)
+            XCTAssertGreaterThan(nonemptyChunks, 16)
+            XCTAssertEqual(Data(hasher.finalize()), hex("d4e7800f05aa53526c4c2abe9ee5af6850873e2505482daf20c74e140f93d0e3"))
+            let eof = try await client.read(components: path, offset: offset, maximumBytes: 1)
+            XCTAssertTrue(eof.data.isEmpty)
+            try await client.disconnect()
+        } catch {
+            await client.close()
+            throw error
+        }
+
+        let denied = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
+        do {
+            _ = try await denied.read(components: ["media", "denied.txt"], offset: 0, maximumBytes: 64)
+            XCTFail("The unprivileged fixture account read a mode-000 file")
+        } catch let error as USMBError {
+            XCTAssertEqual(error, .serverStatus(.accessDenied))
+        }
+        do {
+            _ = try await denied.openDirectory()
+            XCTFail("The client stayed open after a denied remote operation")
+        } catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .closed) }
+        await denied.close()
     }
 
     private func list(_ directory: SMB21ReadOnlyClient.Directory, via client: SMB21ReadOnlyClient)

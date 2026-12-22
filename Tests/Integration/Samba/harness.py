@@ -19,6 +19,7 @@ from pathlib import Path
 IMAGE = (Path(__file__).parent / "image.lock").read_text().strip()
 DIALECTS = ("SMB2_10", "SMB3_00", "SMB3_02", "SMB3_11")
 CASES = [(d, "sign") for d in DIALECTS] + [(d, "encrypt") for d in DIALECTS[1:]]
+MEDIA_BYTES = 1_048_576 + 123
 PAYLOAD = b"uSMB interoperability fixture\n"
 LABEL = "org.cybergarage.usmb.harness"
 ENTRY = """set -eu
@@ -65,12 +66,14 @@ def config(dialect, protection):
 """
 
 
-def bundle(dialect, protection, password, paged_fixture=False):
+def bundle(dialect, protection, password, paged_fixture=False, media_fixture=False):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         directories = ["usmb", "usmb/share", "usmb/share/nested"]
         if paged_fixture:
             directories.append("usmb/share/paged")
+        if media_fixture:
+            directories.extend(("usmb/share/media", "usmb/share/media/日本語"))
         for name in directories:
             mode = 0o755
             item = tarfile.TarInfo(name)
@@ -89,6 +92,16 @@ def bundle(dialect, protection, password, paged_fixture=False):
                 item = tarfile.TarInfo(f"usmb/share/paged/entry-{index:02d}.txt")
                 item.mode = 0o644
                 tar.addfile(item, io.BytesIO())
+        if media_fixture:
+            block = bytes(range(256))
+            content = (block * ((MEDIA_BYTES + 255) // 256))[:MEDIA_BYTES]
+            for name, mode, data in (
+                ("usmb/share/media/日本語/標本.bin", 0o644, content),
+                ("usmb/share/media/denied.txt", 0o000, b"fixture bytes must not be read"),
+            ):
+                item = tarfile.TarInfo(name)
+                item.mode, item.size = mode, len(data)
+                tar.addfile(item, io.BytesIO(data))
     return out.getvalue()
 
 
@@ -174,7 +187,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()
