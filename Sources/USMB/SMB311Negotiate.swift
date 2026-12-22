@@ -8,6 +8,13 @@ enum SMB311NegotiateError: Error, Equatable {
     case unsupportedSelection(context: UInt16, algorithm: UInt16)
 }
 
+/// Explicit internal wire-only signing profiles. The caller selects exactly one;
+/// no automatic retry or fallback is permitted. CMAC is not implemented yet.
+enum SMB311SigningProfile: UInt16, Sendable {
+    case aes128CMAC = 1
+    case aes128GMAC = 2
+}
+
 /// Strict internal 3.1.1 profile. The chosen algorithms are identifiers only;
 /// this codec neither authenticates nor encrypts any SMB operation.
 struct SMB311NegotiateRequest: Sendable {
@@ -22,22 +29,24 @@ struct SMB311NegotiateRequest: Sendable {
 
     let clientID: UUID
     let messageID: UInt64
+    let signingProfile: SMB311SigningProfile
     let packet: Data
 
-    init(clientID: UUID = UUID(), messageID: UInt64 = 0) {
+    init(clientID: UUID = UUID(), messageID: UInt64 = 0, signingProfile: SMB311SigningProfile = .aes128GMAC) {
         var entropy = SystemRandomNumberGenerator()
         let salt = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &entropy) })
-        self.init(clientID: clientID, messageID: messageID, fixedSizeSalt: salt)
+        self.init(clientID: clientID, messageID: messageID, fixedSizeSalt: salt, signingProfile: signingProfile)
     }
 
-    init(clientID: UUID, messageID: UInt64, salt: Data) throws {
+    init(clientID: UUID, messageID: UInt64, salt: Data, signingProfile: SMB311SigningProfile = .aes128GMAC) throws {
         guard salt.count == 32 else { throw SMB311NegotiateError.invalidSalt }
-        self.init(clientID: clientID, messageID: messageID, fixedSizeSalt: salt)
+        self.init(clientID: clientID, messageID: messageID, fixedSizeSalt: salt, signingProfile: signingProfile)
     }
 
-    private init(clientID: UUID, messageID: UInt64, fixedSizeSalt: Data) {
+    private init(clientID: UUID, messageID: UInt64, fixedSizeSalt: Data, signingProfile: SMB311SigningProfile) {
         self.clientID = clientID
         self.messageID = messageID
+        self.signingProfile = signingProfile
         var bytes = WireWriter(data: SMB2Header.negotiateRequest(messageID: messageID))
         bytes.put(UInt16(36)); bytes.put(UInt16(1))
         bytes.put(UInt16(3)); bytes.put(UInt16(0)) // Signing enabled and required.
@@ -60,7 +69,7 @@ struct SMB311NegotiateRequest: Sendable {
         ciphers.put(UInt16(1)); ciphers.put(Self.aes128GCM)
         context(Self.encryption, ciphers.data)
         var signing = WireWriter()
-        signing.put(UInt16(1)); signing.put(Self.aes128GMAC)
+        signing.put(UInt16(1)); signing.put(signingProfile.rawValue)
         context(Self.signing, signing.data)
         packet = bytes.data
     }
@@ -77,6 +86,8 @@ struct SMB311Negotiation: Sendable {
     let creditsGranted: UInt16
     let securityBlob: Data
     let preauthenticationHash: Data
+    let signingProfile: SMB311SigningProfile
+    let explicitSigningSelection: Bool
 
     init(decoding packet: Data, request: Profile) throws {
         guard packet.count <= Profile.maximumMessageSize else { throw USMBError.malformedNegotiate }
@@ -137,7 +148,7 @@ struct SMB311Negotiation: Sendable {
                     guard length == 4, bytes.le(start, as: UInt16.self) == 1
                     else { throw SMB311NegotiateError.malformedContext }
                     try Self.require(bytes.le(start + 2),
-                                     equals: type == Profile.encryption ? Profile.aes128GCM : Profile.aes128GMAC,
+                                     equals: type == Profile.encryption ? Profile.aes128GCM : request.signingProfile.rawValue,
                                      context: type)
                 }
             default:
@@ -150,9 +161,17 @@ struct SMB311Negotiation: Sendable {
             guard cursor <= bytes.count else { throw SMB311NegotiateError.malformedContext }
         }
         guard bytes.count - cursor < 8 else { throw SMB311NegotiateError.malformedContext }
-        for required in [Profile.preauth, Profile.encryption, Profile.signing] where !seen.contains(required) {
+        for required in [Profile.preauth, Profile.encryption] where !seen.contains(required) {
             throw SMB311NegotiateError.missingContext(required)
         }
+
+        explicitSigningSelection = seen.contains(Profile.signing)
+        // If no signing context is returned, MS-SMB2 §3.1.4.1 uses AES-CMAC.
+        // Accept that protocol default only when the caller explicitly offered
+        // CMAC as the sole profile. A GMAC request must still fail closed.
+        guard explicitSigningSelection || request.signingProfile == .aes128CMAC
+        else { throw SMB311NegotiateError.missingContext(Profile.signing) }
+        signingProfile = request.signingProfile
 
         // MS-SMB2 §3.2.5.2: zero seed, then the exact serialized SMB messages.
         // Direct TCP length prefixes are not included.
@@ -168,10 +187,10 @@ struct SMB311Negotiation: Sendable {
 enum SMB311Negotiator {
     // Probe only: consuming and closing the transport prevents accidental use
     // as a signed/encrypted session before SMB3 authentication exists.
-    static func probe(over transport: any SMB2Transport) async throws -> SMB311Negotiation {
+    static func probe(over transport: any SMB2Transport, signingProfile: SMB311SigningProfile = .aes128GMAC) async throws -> SMB311Negotiation {
         do {
             try Task.checkCancellation()
-            let request = SMB311NegotiateRequest()
+            let request = SMB311NegotiateRequest(signingProfile: signingProfile)
             let packet = try await transport.exchange(request.packet)
             try Task.checkCancellation()
             let result = try SMB311Negotiation(decoding: packet, request: request)
