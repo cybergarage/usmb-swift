@@ -2,6 +2,7 @@ import Foundation
 
 public enum USMBError: Error, Equatable, Sendable {
     case malformedHeader, malformedNegotiate, unsupportedDialect(UInt16)
+    case malformedSessionSetup, unsupportedSessionFlags(UInt16), invalidSigningKey, invalidSignature
     case invalidFrameLength(Int), invalidFramePrefix, truncatedFrame
     case correlationMismatch, serverStatus(SMBStatus)
     case transportClosed, transportBusy, timeout
@@ -70,11 +71,15 @@ public struct SMB2Header: Equatable, Sendable {
     }
 
     static func negotiateRequest(messageID: UInt64) -> Data {
+        synchronousRequest(command: .negotiate, messageID: messageID, sessionID: 0)
+    }
+
+    static func synchronousRequest(command: SMB2Command, messageID: UInt64, sessionID: UInt64, creditCharge: UInt16 = 0) -> Data {
         var writer = WireWriter()
-        writer.put(UInt32(0x424d_53fe)); writer.put(UInt16(64)); writer.put(UInt16(0))
-        writer.put(UInt32(0)); writer.put(SMB2Command.negotiate.rawValue); writer.put(UInt16(1))
+        writer.put(UInt32(0x424d_53fe)); writer.put(UInt16(64)); writer.put(creditCharge)
+        writer.put(UInt32(0)); writer.put(command.rawValue); writer.put(UInt16(1))
         writer.put(UInt32(0)); writer.put(UInt32(0)); writer.put(messageID)
-        writer.put(UInt32(0)); writer.put(UInt32(0)); writer.put(UInt64(0))
+        writer.put(UInt32(0)); writer.put(UInt32(0)); writer.put(sessionID)
         writer.data.append(Data(repeating: 0, count: 16))
         return writer.data
     }

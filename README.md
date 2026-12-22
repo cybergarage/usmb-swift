@@ -4,7 +4,7 @@ USMB (micro SMB) is an experimental Swift package for a small, read-only SMB cli
 
 ## What works today
 
-This milestone provides **an unauthenticated SMB 2.1 NEGOTIATE probe**, not a share client. It encodes only SMB 2.1, requires the peer to advertise signing support, bounds Direct TCP frames, and checks the response against the request. The result contains the peer's *reported* capabilities, size limits, signing mode and mechanism data. These claims are not authenticated. It intentionally does not offer guest/anonymous sessions, credential input, signing or encryption, SMB 3.x, SMB 1, discovery, mounting, file access, or writes. Do not treat a passing probe as evidence that a server's identity or share access has been verified.
+This milestone provides **an unauthenticated SMB 2.1 NEGOTIATE probe**, not a share client. It encodes only SMB 2.1, requires the peer to advertise signing support, bounds Direct TCP frames, and checks the response against the request. The result contains the peer's *reported* capabilities, size limits, signing mode and mechanism data. These claims are not authenticated. It intentionally does not offer guest/anonymous sessions, credential input, an authenticated or encrypted connection, SMB 3.x, SMB 1, discovery, mounting, file access, or writes. Do not treat a passing probe as evidence that a server's identity or share access has been verified.
 
 ```swift
 import USMB
@@ -16,6 +16,12 @@ print(result.securityMode)
 ```
 
 The example opens one TCP connection (default port 445) and closes it after negotiation or failure. It does not scan the network. Apple apps must handle applicable local-network privacy requirements themselves. The default network timeout is 10 seconds. The default maximum payload is 1 MiB; no configured maximum may exceed Direct TCP's 24-bit length. Implement `SMB2Transport` to unit-test the probe using an in-memory response without connecting anywhere.
+
+## Session wire groundwork
+
+The package also encodes and parses SMB 2.1 SESSION_SETUP token envelopes. On Apple platforms the low-level signer uses CryptoKit HMAC-SHA256, and the success verifier rejects unsigned, invalid-signature, guest, and null sessions. These utilities do **not** advance the one-shot probe to an authenticated session. There is no real authentication provider or key retrieval. A future caller-bound mechanism provider must establish the intended peer's identity and export the 16-byte SMB signing key; a parsed token or success status alone never proves authentication. No tree, directory, read, or file API is exposed.
+
+See Microsoft [SESSION_SETUP request](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/5a3c2c28-d6b0-48ed-b917-a86b2ca4575f), [SESSION_SETUP response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/0324190f-a31b-4666-9fa9-5c624273a694), and [signature verification](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/5b570c0b-0854-4324-8fb5-d410692dde3e).
 
 ## Verify
 
