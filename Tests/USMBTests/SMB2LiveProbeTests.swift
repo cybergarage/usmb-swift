@@ -1,0 +1,31 @@
+#if canImport(Network)
+import Foundation
+import XCTest
+@testable import USMB
+
+@MainActor
+final class SMB2LiveProbeTests: XCTestCase {
+    func testSambaNegotiate() async throws {
+        guard let rawPort = ProcessInfo.processInfo.environment["USMB_TEST_LOOPBACK_PORT"] else {
+            throw XCTSkip("Run the isolated Samba harness with --swift-probe")
+        }
+        let port = try XCTUnwrap(UInt16(rawPort))
+        guard port >= 1024 else { return XCTFail("Fixture port must be a high port") }
+        let transport = try SMB2NetworkTransport(host: "127.0.0.1", port: port)
+        if ProcessInfo.processInfo.environment["USMB_TEST_EXPECT_DIALECT_MISMATCH"] == "1" {
+            do {
+                _ = try await SMB2Negotiator.probe(over: transport)
+                XCTFail("A SMB3-only endpoint must reject the SMB2.1-only probe")
+            } catch let error as USMBError {
+                XCTAssertEqual(error, .serverStatus(.notSupported))
+            }
+            return
+        }
+        let result = try await SMB2Negotiator.probe(over: transport)
+        XCTAssertEqual(result.dialect, .smb210)
+        XCTAssertTrue(result.securityMode.contains(.signingRequired))
+        XCTAssertFalse(result.securityBlob.isEmpty)
+        XCTAssertGreaterThan(result.maxReadSize, 0)
+    }
+}
+#endif
