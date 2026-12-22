@@ -1,0 +1,37 @@
+name: Verify uSMB
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  swift:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Swift unit tests
+        run: swift test
+      - name: iOS simulator build
+        run: xcodebuild -scheme USMB -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
+
+  samba:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Harness unit tests
+        working-directory: Tests/Integration/Samba
+        run: python3 -B -m unittest -v
+      - name: Isolated reference matrix
+        working-directory: Tests/Integration/Samba
+        run: python3 harness.py --matrix --no-publish --timeout 45
