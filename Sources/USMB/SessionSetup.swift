@@ -135,5 +135,7 @@ public protocol SMB2AuthenticationProvider: Sendable {
     func step(serverToken: Data?) async throws -> Data?
     /// Only available for a completed, mutually authenticated context.
     func completedSigningKey() async throws -> SMB21SigningKey
+    /// Destroy mechanism state after a connection attempt, whether successful or not.
+    func discard() async
 }
 #endif

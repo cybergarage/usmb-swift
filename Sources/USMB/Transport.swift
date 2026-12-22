@@ -66,8 +66,9 @@ public struct DirectTCPDecoder: Sendable {
     }
 }
 
-/// A single request/response on a fresh logical connection. Transport payloads
-/// exclude TCP framing; test transports can use deterministic wire fixtures.
+/// Ordered, non-multiplexed request/response exchanges on one logical connection.
+/// Payloads exclude TCP framing. After an exchange error the stream must be
+/// discarded, not reused. Session establishment takes exclusive ownership.
 public protocol SMB2Transport: Sendable {
     func exchange(_ request: Data) async throws -> Data
     func close() async
