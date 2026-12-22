@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import USMB
 
-private func hex(_ str: String) -> Data {
+func hex(_ str: String) -> Data {
     let bytes = Array(str.utf8)
     return Data(stride(from: 0, to: bytes.count, by: 2).map {
         UInt8(String(decoding: bytes[$0..<$0 + 2], as: UTF8.self), radix: 16)!

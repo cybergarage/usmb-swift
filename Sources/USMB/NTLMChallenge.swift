@@ -43,14 +43,10 @@ struct NTLMNegotiateMessage {
 }
 
 struct NTLMServerChallenge: Sendable {
-    struct AVPair: Equatable, Sendable {
-        let id: UInt16
-        let value: Data
-    }
     let flags: NTLMNegotiationFlags
     let challenge: Data
     let targetName: String?
-    let targetInfo: [AVPair]
+    let targetInfo: NTLMTargetInfo
     /// Untrusted transcript bytes, retained for a future MIC implementation.
     let transcript: Data
 
@@ -82,42 +78,15 @@ struct NTLMServerChallenge: Sendable {
         } else { targetName = nil }
         challenge = bytes.data.subdata(in: 24..<32)
         guard challenge.contains(where: { $0 != 0 }) else { throw NTLMWireError.malformedChallenge }
-        let info = WireReader(bytes.data.subdata(in: infoRange))
-        var cursor = 0
-        var seen = Set<UInt16>()
-        var entries: [AVPair] = []
-        var terminated = false
-        while cursor < info.count {
-            guard info.count - cursor >= 4 else { throw NTLMWireError.malformedTargetInfo }
-            let id = info.le(cursor, as: UInt16.self)
-            let length = Int(info.le(cursor + 2, as: UInt16.self))
-            cursor += 4
-            guard length <= info.count - cursor else { throw NTLMWireError.malformedTargetInfo }
-            if id == 0 {
-                guard length == 0, cursor == info.count else { throw NTLMWireError.malformedTargetInfo }
-                terminated = true
-                break
-            }
-            guard seen.insert(id).inserted, id <= 10 else { throw NTLMWireError.malformedTargetInfo }
-            let value = info.data.subdata(in: cursor..<(cursor + length))
-            switch id {
-            case 1...5, 9: _ = try Self.decodeName(value)
-            case 6: guard length == 4 else { throw NTLMWireError.malformedTargetInfo }
-            case 7: guard length == 8 else { throw NTLMWireError.malformedTargetInfo }
-            case 8: guard length == 48 else { throw NTLMWireError.malformedTargetInfo }
-            case 10: guard length == 16 else { throw NTLMWireError.malformedTargetInfo }
-            default: throw NTLMWireError.malformedTargetInfo
-            }
-            entries.append(.init(id: id, value: value))
-            cursor += length
-        }
-        guard terminated, seen.contains(1), seen.contains(2) else { throw NTLMWireError.malformedTargetInfo }
+        let info = try NTLMTargetInfo(decoding: bytes.data.subdata(in: infoRange))
+        guard info.pairs.contains(where: { $0.id == 1 }),
+              info.pairs.contains(where: { $0.id == 2 }) else { throw NTLMWireError.malformedTargetInfo }
         self.flags = flags
-        targetInfo = entries
+        targetInfo = info
         transcript = bytes.data
     }
 
-    private static func decodeName(_ data: Data) throws -> String {
+    static func decodeName(_ data: Data) throws -> String {
         guard data.count.isMultiple(of: 2), let name = String(data: data, encoding: .utf16LittleEndian),
               !name.contains("\0") else { throw NTLMWireError.malformedTargetInfo }
         return name

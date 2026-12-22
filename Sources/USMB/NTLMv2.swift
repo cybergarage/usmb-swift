@@ -33,7 +33,10 @@ enum NTLMv2 {
         guard serverChallenge.count == 8, clientChallenge.count == 8
         else { throw InputError.invalidChallenge }
 
-        let serverTimestamp = try validateTargetInfo(targetInfo)
+        let info: NTLMTargetInfo
+        do { info = try NTLMTargetInfo(decoding: targetInfo) }
+        catch { throw InputError.invalidTargetInfo }
+        let serverTimestamp = info.timestamp
         var passwordBytes = utf16LE(password)
         defer { passwordBytes.resetBytes(in: 0..<passwordBytes.count) }
         var hash = Data(count: Int(CC_MD4_DIGEST_LENGTH))
@@ -66,11 +69,11 @@ enum NTLMv2 {
                         sessionBaseKey: hmac(key: responseKey, data: proof))
     }
 
-    private static func hmac(key: SymmetricKey, data: Data) -> Data {
+    static func hmac(key: SymmetricKey, data: Data) -> Data {
         Data(HMAC<Insecure.MD5>.authenticationCode(for: data, using: key))
     }
 
-    private static func utf16LE(_ value: String) -> Data {
+    static func utf16LE(_ value: String) -> Data {
         var result = Data()
         result.reserveCapacity(value.utf16.count * 2)
         for unit in value.utf16 {
@@ -80,30 +83,4 @@ enum NTLMv2 {
         return result
     }
 
-    private static func validateTargetInfo(_ info: Data) throws -> UInt64? {
-        // Bound the future AUTHENTICATE field to a UInt16 length after adding
-        // the 16-byte proof, 28-byte fixed challenge, and 4-byte trailing pad.
-        guard (4...65_487).contains(info.count) else { throw InputError.invalidTargetInfo }
-        let bytes = [UInt8](info)
-        var cursor = 0
-        var timestamp: UInt64?
-        while bytes.count - cursor >= 4 {
-            let id = UInt16(bytes[cursor]) | UInt16(bytes[cursor + 1]) << 8
-            let length = Int(bytes[cursor + 2]) | Int(bytes[cursor + 3]) << 8
-            cursor += 4
-            guard length <= bytes.count - cursor else { throw InputError.invalidTargetInfo }
-            if id == 0 {
-                guard length == 0, cursor == bytes.count else { throw InputError.invalidTargetInfo }
-                return timestamp
-            }
-            if id == 7 {
-                guard timestamp == nil, length == 8 else { throw InputError.invalidTargetInfo }
-                timestamp = (0..<8).reduce(UInt64(0)) {
-                    $0 | UInt64(bytes[cursor + $1]) << ($1 * 8)
-                }
-            }
-            cursor += length
-        }
-        throw InputError.invalidTargetInfo
-    }
 }

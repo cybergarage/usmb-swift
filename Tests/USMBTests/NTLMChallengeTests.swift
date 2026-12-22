@@ -18,9 +18,9 @@ final class NTLMChallengeTests: XCTestCase {
         let parsed = try NTLMServerChallenge(decoding: packet)
         XCTAssertEqual(parsed.challenge, Data(1...8))
         XCTAssertEqual(parsed.targetName, "Server")
-        XCTAssertEqual(parsed.targetInfo.map(\.id), [1, 2, 7])
+        XCTAssertEqual(parsed.targetInfo.pairs.map(\.id), [1, 2, 7])
         XCTAssertEqual(parsed.transcript, packet)
-        XCTAssertEqual(parsed.targetInfo[0].value, Data("Server".utf16.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)] }))
+        XCTAssertEqual(parsed.targetInfo.pairs[0].value, Data("Server".utf16.flatMap { [UInt8(truncatingIfNeeded: $0), UInt8($0 >> 8)] }))
     }
 
     func testRejectsMalformedAndUnsupportedChallenges() throws {
