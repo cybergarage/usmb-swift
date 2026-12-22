@@ -5,20 +5,20 @@ import Foundation
 import XCTest
 @testable import USMB
 
-private enum FixtureError: Error {
+enum FixtureError: Error {
     case invalidCredentialFile, unexpectedToken, wrongState, invalidTimestamp
     case spnegoOffer(SPNEGOError), spnegoChallenge(SPNEGOError), spnegoCompletion(SPNEGOError)
 }
 
 /// Only used against a disposable, locally selected loopback fixture.
 /// NTLM does not supply independently authenticated server identity.
-private actor FixtureNTLMProvider: SMB2AuthenticationProvider {
+actor FixtureNTLMProvider: SMB2AuthenticationProvider {
     private enum State {
         case initial(String)
         case challenge(String, Data)
         case completion(Data)
-        case afterMIC(SMB21SigningKey)
-        case completed(SMB21SigningKey)
+        case afterMIC(Data)
+        case completed(Data)
         case closed
     }
 
@@ -57,22 +57,21 @@ private actor FixtureNTLMProvider: SMB2AuthenticationProvider {
             return result
         case .completion(let base):
             state = .closed
-            let key = try SMB21SigningKey(base)
             do {
                 try SPNEGO.requireComplete(serverToken)
-                state = .completed(key)
+                state = .completed(base)
                 return nil
             } catch SPNEGOError.malformedToken {
                 let mic = try SPNEGO.acceptIncompleteMIC(serverToken)
                 try FixtureNTLMMIC.requireServerMIC(mic, exportedKey: base)
-                state = .afterMIC(key)
+                state = .afterMIC(base)
                 return try SPNEGO.micResponse(FixtureNTLMMIC.clientResponse(base))
             }
-        case .afterMIC(let key):
+        case .afterMIC(let base):
             state = .closed
             do { try SPNEGO.requireComplete(serverToken) }
             catch let error as SPNEGOError { throw FixtureError.spnegoCompletion(error) }
-            state = .completed(key)
+            state = .completed(base)
             return nil
         case .completed, .closed:
             throw FixtureError.wrongState
@@ -80,6 +79,10 @@ private actor FixtureNTLMProvider: SMB2AuthenticationProvider {
     }
 
     func completedSigningKey() async throws -> SMB21SigningKey {
+        try SMB21SigningKey(completedSessionKey())
+    }
+
+    func completedSessionKey() throws -> Data {
         guard case .completed(let key) = state else { throw FixtureError.wrongState }
         return key
     }
@@ -162,21 +165,22 @@ final class SMB2LiveAuthTests: XCTestCase {
         return (entries, 10)
     }
 
-    private func readDisposablePassword(_ path: String) throws -> String {
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { throw FixtureError.invalidCredentialFile }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        defer { try? file.close() }
-        var metadata = stat()
-        guard fstat(descriptor, &metadata) == 0,
-              metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == 0o600,
-              metadata.st_uid == getuid(), metadata.st_nlink == 1, metadata.st_size == 49
-        else { throw FixtureError.invalidCredentialFile }
-        let bytes = try file.read(upToCount: 50) ?? Data()
-        guard bytes.count == 49, bytes.last == 0x0a,
-              bytes.dropLast().allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) })
-        else { throw FixtureError.invalidCredentialFile }
-        return String(decoding: bytes.dropLast(), as: UTF8.self)
-    }
+}
+
+func readDisposablePassword(_ path: String) throws -> String {
+    let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+    guard descriptor >= 0 else { throw FixtureError.invalidCredentialFile }
+    let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+    defer { try? file.close() }
+    var metadata = stat()
+    guard fstat(descriptor, &metadata) == 0,
+          metadata.st_mode & S_IFMT == S_IFREG, metadata.st_mode & 0o777 == 0o600,
+          metadata.st_uid == getuid(), metadata.st_nlink == 1, metadata.st_size == 49
+    else { throw FixtureError.invalidCredentialFile }
+    let bytes = try file.read(upToCount: 50) ?? Data()
+    guard bytes.count == 49, bytes.last == 0x0a,
+          bytes.dropLast().allSatisfy({ (0x30...0x39).contains($0) || (0x61...0x66).contains($0) })
+    else { throw FixtureError.invalidCredentialFile }
+    return String(decoding: bytes.dropLast(), as: UTF8.self)
 }
 #endif

@@ -59,3 +59,13 @@ python3 harness.py --dialect SMB3_11 --protection encrypt --swift-probe
 Both cases verify that the SMB 2.1 probe rejects the SMB 3.1.1-only server. They also verify the separate SMB 3.1.1 probe fails closed when the pinned Samba does not select the exact required profile: the signing fixture omits encryption, and the encryption fixture omits a matching signing context. Synthetic XCTest fixtures validate the positive negotiation response and SHA-512 state. This does not test an authenticated or encrypted SMB 3.1.1 session.
 
 The SMB3.1.1 encryption fixture also probes a **separately selected** AES-CMAC profile (AES-128-GCM encryption, SHA-512 preauthentication). This is a negotiation-only compatibility experiment: absence of a signing context defaults to CMAC under MS-SMB2 §3.1.4.1 only because the request explicitly offers CMAC, never after a GMAC failure. No CMAC cryptographic implementation or SMB3 authenticated session is provided.
+
+### Opt-in authenticated and encrypted SMB 3.1.1
+
+On macOS with local Docker, Clang, and an existing OpenSSL (3 or newer) via `pkg-config openssl`:
+
+```sh
+python3 harness.py --dialect SMB3_11 --protection encrypt --swift-auth311
+```
+
+This separate fixture explicitly negotiates AES-CMAC and AES-128-GCM, uses the throwaway loopback account to authenticate, and verifies the signed final SESSION_SETUP against the exact SHA-512 preauthentication transcript. It verifies that a changed CMAC is rejected, then authenticates encrypted tree connect, disconnect, and logoff messages in both directions. It separately requires rejection of a wrong password. The helper is compiled into the disposable test directory and is not linked or shipped. Its synthetic signing key and message arrive only via stdin, it uses OpenSSL EVP_MAC and constant-time tag checking, and it writes no output. No production provider or independent NTLM server-identity claim is made.

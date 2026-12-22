@@ -42,8 +42,13 @@ public struct SMB2SessionSetupReply: Sendable {
     public let header: SMB2Header
     public let token: Data
     private let packet: Data
+    let sessionFlags: UInt16
 
     public init(decoding packet: Data, request: SMB2SessionSetupRequest) throws {
+        try self.init(decoding: packet, request: request, allowEncryptedSuccess: false)
+    }
+
+    init(decoding packet: Data, request: SMB2SessionSetupRequest, allowEncryptedSuccess: Bool) throws {
         let header = try SMB2Header(decoding: packet)
         // Allow the server-to-client bit and, where present, the signed bit.
         guard header.command == .sessionSetup, header.messageID == request.messageID,
@@ -58,8 +63,11 @@ public struct SMB2SessionSetupReply: Sendable {
               bytes.count <= DirectTCP.defaultMaximumPayload
         else { throw USMBError.malformedSessionSetup }
         let flags = bytes.le(66, as: UInt16.self)
-        // No guest, null, or encryption-required session; this increment offers SMB2.1 only.
-        guard flags == 0 else { throw USMBError.unsupportedSessionFlags(flags) }
+        // Guest/null/unknown flags are never accepted. Only the internal 3.1.1
+        // encrypted proof may explicitly accept ENCRYPT_DATA after success.
+        guard flags == 0 || (allowEncryptedSuccess && header.status == .success && flags == 4)
+        else { throw USMBError.unsupportedSessionFlags(flags) }
+        sessionFlags = flags
         let offset = Int(bytes.le(68, as: UInt16.self))
         let length = Int(bytes.le(70, as: UInt16.self))
         if length == 0 {
