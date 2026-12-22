@@ -64,10 +64,14 @@ def config(dialect, protection):
 """
 
 
-def bundle(dialect, protection, password):
+def bundle(dialect, protection, password, paged_fixture=False):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
-        for name, mode in (("usmb", 0o755), ("usmb/share", 0o755), ("usmb/share/nested", 0o755)):
+        directories = ["usmb", "usmb/share", "usmb/share/nested"]
+        if paged_fixture:
+            directories.append("usmb/share/paged")
+        for name in directories:
+            mode = 0o755
             item = tarfile.TarInfo(name)
             item.type, item.mode = tarfile.DIRTYPE, mode
             tar.addfile(item)
@@ -79,6 +83,11 @@ def bundle(dialect, protection, password):
             item = tarfile.TarInfo(name)
             item.mode, item.size = mode, len(data)
             tar.addfile(item, io.BytesIO(data))
+        if paged_fixture:
+            for index in range(20):
+                item = tarfile.TarInfo(f"usmb/share/paged/entry-{index:02d}.txt")
+                item.mode = 0o644
+                tar.addfile(item, io.BytesIO())
     return out.getvalue()
 
 
@@ -164,7 +173,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()

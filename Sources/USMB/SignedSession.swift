@@ -25,6 +25,17 @@ public actor SMB21SignedSession {
     }
     enum FileStateError: Error, Equatable { case alreadyOpen, inactiveFile }
     private var activeFile: ReadFile?
+    struct Directory: Equatable, Sendable {
+        fileprivate let id: SMB2ReadFileID
+        fileprivate let generation: UUID
+    }
+    private struct DirectoryCursor: Sendable {
+        let directory: Directory
+        var started = false
+        var finished = false
+        var recentPages: [[String]] = []
+    }
+    private var directoryCursor: DirectoryCursor?
     private enum State: Equatable, Sendable { case open, connectingTree, disconnectingTree, fileOperation, loggingOff, closed }
     private var state = State.open
 
@@ -133,7 +144,7 @@ public actor SMB21SignedSession {
     func disconnectDisk(_ tree: DiskTree) async throws {
         try requireIdle()
         guard activeTree == tree else { throw TreeStateError.inactiveTree }
-        guard activeFile == nil else { throw FileStateError.alreadyOpen }
+        guard activeFile == nil, directoryCursor == nil else { throw FileStateError.alreadyOpen }
         state = .disconnectingTree
         do {
             let request = SMB2TreeDisconnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
@@ -152,7 +163,7 @@ public actor SMB21SignedSession {
     func openReadOnly(_ path: SMB2ReadOnlyPath, on tree: DiskTree) async throws -> ReadFile {
         try requireIdle()
         guard activeTree == tree else { throw TreeStateError.inactiveTree }
-        guard activeFile == nil else { throw FileStateError.alreadyOpen }
+        guard activeFile == nil, directoryCursor == nil else { throw FileStateError.alreadyOpen }
         state = .fileOperation
         do {
             let operation = SMB2ReadOnlyOpen(exchange: try fileExchange(tree), path: path)
@@ -200,6 +211,80 @@ public actor SMB21SignedSession {
             try checkReply(while: .fileOperation)
             remainingCredits += Int(try operation.decode(reply, using: key))
             activeFile = nil
+            state = .open
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    /// Opening nil selects the share root. Only one regular-file or directory
+    /// handle can be open, and each pager call performs at most one wire request.
+    func openDirectory(_ path: SMB2ReadOnlyPath?, on tree: DiskTree) async throws -> Directory {
+        try requireIdle()
+        guard activeTree == tree else { throw TreeStateError.inactiveTree }
+        guard activeFile == nil, directoryCursor == nil else { throw FileStateError.alreadyOpen }
+        state = .fileOperation
+        do {
+            let operation = SMB2ReadOnlyOpen(exchange: try fileExchange(tree), directory: path)
+            let reply = try await transport.exchange(operation.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let result = try operation.decode(reply, using: key)
+            remainingCredits += Int(result.credits)
+            let directory = Directory(id: result.id, generation: UUID())
+            directoryCursor = DirectoryCursor(directory: directory)
+            state = .open
+            return directory
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    func nextDirectoryPage(_ directory: Directory, maximumBytes: Int? = nil)
+        async throws -> (entries: [SMB2DirectoryEntry], finished: Bool) {
+        try requireIdle()
+        guard let tree = activeTree, var cursor = directoryCursor, cursor.directory == directory
+        else { throw FileStateError.inactiveFile }
+        guard !cursor.finished else { return ([], true) }
+        let limit = min(Int(negotiation.maxTransactionSize), SMB2QueryDirectory.bufferSize)
+        let requested = maximumBytes ?? limit
+        guard requested >= 576, requested <= limit else { throw SMB2ReadWireError.invalidRange }
+        state = .fileOperation
+        do {
+            let request = SMB2QueryDirectory(exchange: try fileExchange(tree), fileID: directory.id,
+                                             restart: !cursor.started, maximumBytes: requested)
+            let reply = try await transport.exchange(request.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let page = try request.decode(reply, using: key)
+            remainingCredits += Int(page.credits)
+            if !page.finished {
+                guard !cursor.recentPages.contains(page.names) else { throw SMB2DirectoryWireError.repeatedPage }
+                if cursor.recentPages.count == 8 { cursor.recentPages.removeFirst() }
+                cursor.recentPages.append(page.names)
+            }
+            cursor.started = true
+            cursor.finished = page.finished
+            directoryCursor = cursor
+            state = .open
+            return (page.entries, page.finished)
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    func closeDirectory(_ directory: Directory) async throws {
+        try requireIdle()
+        guard let tree = activeTree, directoryCursor?.directory == directory
+        else { throw FileStateError.inactiveFile }
+        state = .fileOperation
+        do {
+            let operation = SMB2ReadFileClose(exchange: try fileExchange(tree), file: directory.id)
+            let reply = try await transport.exchange(operation.encode(using: key))
+            try checkReply(while: .fileOperation)
+            remainingCredits += Int(try operation.decode(reply, using: key))
+            directoryCursor = nil
             state = .open
         } catch {
             await close()
@@ -272,6 +357,7 @@ public actor SMB21SignedSession {
         state = .closed
         activeTree = nil
         activeFile = nil
+        directoryCursor = nil
         await transport.close()
     }
 }

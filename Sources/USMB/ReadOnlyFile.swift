@@ -62,7 +62,17 @@ struct SMB2ReadExchange: Sendable {
 
 struct SMB2ReadOnlyOpen: Sendable {
     let exchange: SMB2ReadExchange
-    let path: SMB2ReadOnlyPath
+    enum Kind: Sendable { case regularFile, directory }
+    let kind: Kind
+    private let name: Data
+
+    init(exchange: SMB2ReadExchange, path: SMB2ReadOnlyPath) {
+        self.exchange = exchange; name = path.encoded; kind = .regularFile
+    }
+
+    init(exchange: SMB2ReadExchange, directory: SMB2ReadOnlyPath?) {
+        self.exchange = exchange; name = directory?.encoded ?? Data(); kind = .directory
+    }
 
     // MS-SMB2 2.2.13: CREATE is the wire verb even for an existing-file open.
     func encode(using key: SMB21SigningKey) throws -> Data {
@@ -72,14 +82,16 @@ struct SMB2ReadOnlyOpen: Sendable {
         bytes.put(UInt8(0)) // No oplock
         bytes.put(UInt32(2)) // Impersonation
         bytes.put(UInt64(0)); bytes.put(UInt64(0))
-        bytes.put(UInt32(0x0000_0081)) // FILE_READ_DATA | FILE_READ_ATTRIBUTES
+        bytes.put(UInt32(0x0000_0081)) // FILE_READ_DATA / FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES
         bytes.put(UInt32(0))
         bytes.put(UInt32(7)) // Read/write/delete sharing, not requested access rights.
         bytes.put(UInt32(1)) // FILE_OPEN: fail if the file does not exist.
-        bytes.put(UInt32(0x0020_0040)) // FILE_OPEN_REPARSE_POINT | FILE_NON_DIRECTORY_FILE
-        bytes.put(UInt16(120)); bytes.put(UInt16(path.encoded.count))
+        // FILE_OPEN_REPARSE_POINT with FILE_NON_DIRECTORY_FILE or FILE_DIRECTORY_FILE.
+        bytes.put(UInt32(kind == .regularFile ? 0x0020_0040 : 0x0020_0001))
+        bytes.put(UInt16(120)); bytes.put(UInt16(name.count))
         bytes.put(UInt32(0)); bytes.put(UInt32(0)) // No create contexts.
-        bytes.data.append(path.encoded)
+        if name.isEmpty { bytes.put(UInt8(0)) } // Root: no name, Buffer still present.
+        else { bytes.data.append(name) }
         return try key.sign(bytes.data)
     }
 
@@ -94,7 +106,9 @@ struct SMB2ReadOnlyOpen: Sendable {
               reader.le(144, as: UInt32.self) == 0, reader.le(148, as: UInt32.self) == 0
         else { throw SMB2ReadWireError.malformedReply }
         let attributes = reader.le(120, as: UInt32.self)
-        guard attributes & 0x0000_0410 == 0 else { throw SMB2ReadWireError.unsupportedFile }
+        guard attributes & 0x0000_0400 == 0,
+              (attributes & 0x10 != 0) == (kind == .directory)
+        else { throw SMB2ReadWireError.unsupportedFile }
         let id = SMB2ReadFileID(persistent: reader.le(128), volatile: reader.le(136))
         guard id.valid else { throw SMB2ReadWireError.malformedReply }
         return (id, reader.le(112), header.credits)
