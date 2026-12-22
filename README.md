@@ -72,6 +72,21 @@ let digest = hash.finalize()
 
 This API reopens the file at each offset; it is not a snapshot and does not provide an open-file stream handle. If the file can change, decide whether to stop or restart when its observed size changes, and enforce your application's byte or time budget. Cancel the task or call `close()` to abandon the connection. Reconnect explicitly after a timeout, remote permission error or transport loss; the client does not silently retry or resume.
 
+### macOS command-line example
+
+```sh
+swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint list
+swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint stat -- album photo.jpg
+swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint \
+  --offset 0 --length 65536 read -- album photo.jpg > first-chunk.bin
+```
+
+The commands ask for username, domain and password without echo. For noninteractive callers, `--credentials-stdin` reads exactly three newline-terminated UTF-8 input fields (username, domain, password; the domain may be empty). Deliver them from an approved secret source over a private pipe. There are no credential flags or environment variables, and the tool does not store credentials. `list` writes one JSON object per line, `stat` writes JSON, and `read` writes only binary file bytes to stdout. Redirected output can be partial on an error; keep it only if the process exits with status 0. SMB signing does not encrypt the file in transit. `--trust-endpoint` is not a certificate check.
+
+### Integrating an iOS app
+
+Link only the `USMB` SwiftPM library product, not the macOS executable. Access to a NAS on the LAN needs the app's own purpose string and physical-device permission testing; see Apple's [local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). The package uses direct TCP to one explicitly selected endpoint and does not browse Bonjour or request multicast. The app must decide when to prompt for access and credentials, handle a denied permission and canceled playback, and avoid collecting credentials in app diagnostics. Simulator builds and disposable Samba interoperability are not App Store review, real-device, background playback, or multi-vendor NAS validation. The public client does not offer encrypted SMB 3 or independent NTLM server identity. Devices requiring those features are outside its supported scope.
+
 ## Session wire groundwork
 
 The package also encodes and parses SMB 2.1 SESSION_SETUP token envelopes. On Apple platforms the low-level signer uses CryptoKit HMAC-SHA256, and the success verifier rejects unsigned, invalid-signature, guest, and null sessions. The one-shot probe still closes after NEGOTIATE. Separately, `SMB21SignedSession.establish` drives up to eight SESSION_SETUP exchanges on a fresh, exclusively owned transport using a caller-supplied provider. It returns only after the provider has completed mutual authentication and the final SMB response signature verifies. The public injected-provider API has no built-in mechanism or OS credential-store lookup. SMB signing verifies possession of the session key and message integrity; it is not mutual peer-identity proof. A future NTLM-only provider must not assert peer authentication on the strength of signing alone. It supports a signed LOGOFF with response-signature verification and closes the connection on failure, cancellation, or explicit close. This low-level injected-provider session type does not expose the tree and file operations; use the read-only share client for those. The state machine and cleanup are verified with synthetic tokens and keyed fixtures, and an opt-in isolated Samba fixture with a test-only provider.

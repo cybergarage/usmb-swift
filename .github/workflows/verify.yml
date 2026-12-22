@@ -19,6 +19,16 @@ jobs:
           persist-credentials: false
       - name: Swift unit tests
         run: swift test
+      - name: CLI help and endpoint trust validation
+        run: |
+          swift build --product usmb
+          cli="$(swift build --show-bin-path)/usmb"
+          "$cli" --help
+          set +e
+          "$cli" --host 127.0.0.1 --port 445 --share test list
+          result=$?
+          set -e
+          test "$result" -eq 2
       - name: iOS simulator build
         run: xcodebuild -scheme USMB -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 

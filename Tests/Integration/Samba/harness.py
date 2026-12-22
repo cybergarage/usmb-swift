@@ -5,6 +5,9 @@ import hashlib
 import io
 import json
 import os
+import errno
+import pty
+import select
 import re
 import secrets
 import shlex
@@ -174,7 +177,108 @@ def verify(container, dialect, protection, password, port, timeout):
         raise RuntimeError("Bad fixture password was not explicitly rejected")
 
 
-def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=False, swift_auth311=False):
+def verify_cli_noecho(binary, common, password):
+    # Use a controlling pseudo-terminal only for the disposable fixture.
+    pid, terminal = pty.fork()
+    if pid == 0:
+        try:
+            os.execv(binary, (binary, *common, "--trust-endpoint", "stat", "--", "nested", "sample.txt"))
+        finally:
+            os._exit(126)
+    status = None
+    transcript = bytearray()
+    deadline = time.monotonic() + 15
+
+    def receive():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([terminal], [], [], remaining)[0]:
+            raise RuntimeError("usmb CLI terminal prompt timed out")
+        try:
+            block = os.read(terminal, 4096)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return False
+            raise
+        transcript.extend(block)
+        if len(transcript) > 32_768:
+            raise RuntimeError("Unexpected usmb CLI terminal output volume")
+        return bool(block)
+
+    try:
+        for prompt, line in ((b"Username: ", b"fixture\n"), (b"Domain (empty if none): ", b"WORKGROUP\n"),
+                             (b"Password: ", password)):
+            while prompt not in transcript:
+                if not receive():
+                    raise RuntimeError("usmb CLI exited before the credential prompt")
+            os.write(terminal, line)
+        while receive():
+            pass
+        _, status = os.waitpid(pid, 0)
+        if status != 0 or password.strip() in transcript or b'{"size":' not in transcript:
+            raise RuntimeError("usmb CLI terminal authentication failed or echoed the synthetic password")
+    finally:
+        os.close(terminal)
+        if status is None:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            os.waitpid(pid, 0)
+
+
+def verify_cli(port, password):
+    repo = Path(__file__).resolve().parents[3]
+    subprocess.run(("swift", "build", "--product", "usmb"), cwd=repo, check=True, timeout=180)
+    bin_dir = subprocess.check_output(("swift", "build", "--show-bin-path"), cwd=repo,
+                                      text=True, timeout=30).strip()
+    binary = str(Path(bin_dir) / "usmb")
+
+    def call(*args, credentials=b""):
+        return subprocess.run((binary, *args), input=credentials, capture_output=True, timeout=30)
+
+    help_result = call("--help")
+    if help_result.returncode != 0 or b"--trust-endpoint" not in help_result.stdout or help_result.stderr:
+        raise RuntimeError("Unexpected usmb help output")
+    common = ("--host", "127.0.0.1", "--port", str(port), "--share", "fixtures")
+    untrusted = call(*common, "list")
+    if untrusted.returncode != 2 or untrusted.stdout or b"--trust-endpoint" not in untrusted.stderr:
+        raise RuntimeError("usmb did not reject absent endpoint trust")
+    unknown = call(*common, "--trust-endpoint", "--password", "DO_NOT_REFLECT", "list")
+    if unknown.returncode != 2 or unknown.stdout or b"DO_NOT_REFLECT" in unknown.stderr:
+        raise RuntimeError("usmb command-line credential switch was accepted or reflected")
+
+    credentials = b"fixture\nWORKGROUP\n" + password
+    flags = (*common, "--trust-endpoint", "--credentials-stdin")
+    listed = call(*flags, "list", "--", "media", "日本語", credentials=credentials)
+    if listed.returncode != 0 or listed.stderr or [json.loads(line) for line in listed.stdout.splitlines()] != [
+        {"name": "標本.bin", "isDirectory": False, "size": MEDIA_BYTES},
+    ]:
+        raise RuntimeError("usmb CLI Unicode directory listing did not match the fixture")
+    path = ("--", "media", "日本語", "標本.bin")
+    stat = call(*flags, "stat", *path, credentials=credentials)
+    if stat.returncode != 0 or stat.stderr or json.loads(stat.stdout) != {"size": MEDIA_BYTES}:
+        raise RuntimeError("usmb CLI stat did not match the fixture")
+    read = call(*flags, "read", *path, credentials=credentials)
+    if read.returncode != 0 or read.stderr or len(read.stdout) != MEDIA_BYTES or hashlib.sha256(read.stdout).hexdigest() != (
+        "d4e7800f05aa53526c4c2abe9ee5af6850873e2505482daf20c74e140f93d0e3"
+    ):
+        raise RuntimeError("usmb CLI full binary read did not match the fixture")
+    offset, length = 61_441, 131_090
+    sliced = call(*flags, "--offset", str(offset), "--length", str(length), "read", *path, credentials=credentials)
+    if sliced.returncode != 0 or sliced.stderr or sliced.stdout != bytes(index % 256 for index in range(offset, offset + length)):
+        raise RuntimeError("usmb CLI binary range did not match the fixture")
+    wrong = b"0" * 48 + b"\n" if password[0] != 48 else b"1" * 48 + b"\n"
+    denied = call(*flags, "list", credentials=b"fixture\nWORKGROUP\n" + wrong)
+    if denied.returncode != 1 or denied.stdout or b"c000006d" not in denied.stderr:
+        raise RuntimeError("usmb CLI did not reject the wrong password")
+    if password.strip() in denied.stderr or wrong.strip() in denied.stderr:
+        raise RuntimeError("usmb CLI reflected credential input")
+    verify_cli_noecho(binary, common, password)
+    print("PASS usmb CLI help/trust, no-echo TTY and stdin auth, Unicode listing, stat, binary full/range reads, wrong password",
+          flush=True)
+
+
+def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=False, swift_auth311=False, swift_cli=False):
     token = secrets.token_hex(8)
     name = f"usmb-samba-{token}"
     password = secrets.token_hex(24).encode() + b"\n"
@@ -187,7 +291,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth or swift_cli))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()
@@ -219,6 +323,8 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
                 target = "SMB311LiveAuthTests" if swift_auth311 else "SMB2LiveAuthTests"
                 subprocess.run(("swift", "test", "--filter", target),
                                cwd=Path(__file__).resolve().parents[3], env=env, check=True, timeout=180)
+        if swift_cli:
+            verify_cli(port, password)
         if hold:
             print(f"Endpoint 127.0.0.1:{port}; share fixtures; user WORKGROUP\\\\fixture.")
             print(f"Retrieve the disposable password locally: docker exec {name} cat /usmb/password")
@@ -246,6 +352,7 @@ def main():
     parser.add_argument("--swift-probe", action="store_true", help="Run the real Swift NEGOTIATE probe against a signing fixture")
     parser.add_argument("--swift-auth", action="store_true", help="Run the Swift signed-session interoperability test")
     parser.add_argument("--swift-auth311", action="store_true", help="Run the opt-in encrypted SMB3.1.1 session fixture")
+    parser.add_argument("--swift-cli", action="store_true", help="Run the macOS usmb read-only CLI fixture")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be a high port (1024–65535)")
@@ -258,6 +365,10 @@ def main():
     if args.swift_auth311 and (args.swift_probe or args.swift_auth or args.matrix or args.no_publish or args.hold
                                or args.print_config or (args.dialect, args.protection) != ("SMB3_11", "encrypt")):
         parser.error("--swift-auth311 requires a single loopback-published SMB3_11 encryption case")
+    if args.swift_cli and (args.swift_probe or args.swift_auth or args.swift_auth311 or args.matrix
+                           or args.no_publish or args.hold or args.print_config
+                           or (args.dialect, args.protection) != ("SMB2_10", "sign")):
+        parser.error("--swift-cli requires a single loopback-published SMB2_10 signing case")
     if args.hold and (args.no_publish or args.matrix or args.print_config):
         parser.error("--hold requires one published case")
     if args.matrix and args.print_config:
@@ -270,7 +381,7 @@ def main():
     try:
         print(f"Docker Engine {local_docker()}; image {IMAGE}", flush=True)
         for dialect, protection in CASES if args.matrix else [(args.dialect, args.protection)]:
-            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold, args.swift_probe, args.swift_auth, args.swift_auth311)
+            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold, args.swift_probe, args.swift_auth, args.swift_auth311, args.swift_cli)
     except (OSError, RuntimeError, subprocess.SubprocessError, EOFError) as err:
         if isinstance(err, subprocess.SubprocessError):
             print("A Docker/Samba operation failed (credential-bearing command diagnostics suppressed).", flush=True)

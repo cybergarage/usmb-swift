@@ -71,3 +71,12 @@ python3 harness.py --dialect SMB3_11 --protection encrypt --swift-auth311
 ```
 
 This separate fixture explicitly negotiates AES-CMAC and AES-128-GCM, uses the throwaway loopback account to authenticate, and verifies the signed final SESSION_SETUP against the exact SHA-512 preauthentication transcript. It verifies that a changed CMAC is rejected, then authenticates encrypted tree connect, share-root/nested/multi-page directory reads, exact file bytes and EOF, close, disconnect, and logoff. A separate run corrupts an encrypted reply tag and requires rejection without exposing plaintext. It separately requires rejection of a wrong password. The helper is compiled into the disposable test directory and is not linked or shipped. Its synthetic signing key and message arrive only via stdin, it uses OpenSSL EVP_MAC and constant-time tag checking, and it writes no output. No production provider or independent NTLM server-identity claim is made.
+
+
+### Opt-in macOS CLI verification
+
+```sh
+python3 harness.py --dialect SMB2_10 --protection sign --swift-cli
+```
+
+The signed loopback-only test covers help and missing trust, no-echo credential prompts in a controlling pseudo-terminal, credential stdin without secrets in argv/environment, Japanese NDJSON listing, file size and exact binary full/range output, and wrong-password failure. The disposable fixture password is never printed.
