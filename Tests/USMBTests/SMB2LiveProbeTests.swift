@@ -25,6 +25,7 @@ final class SMB2LiveProbeTests: XCTestCase {
         XCTAssertEqual(result.dialect, .smb210)
         XCTAssertTrue(result.securityMode.contains(.signingRequired))
         XCTAssertFalse(result.securityBlob.isEmpty)
+        try SPNEGO.requireNTLM(inOffer: result.securityBlob)
         XCTAssertGreaterThan(result.maxReadSize, 0)
     }
 }
