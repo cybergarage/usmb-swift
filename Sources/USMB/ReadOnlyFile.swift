@@ -51,13 +51,27 @@ struct SMB2ReadExchange: Sendable {
     }
 
     func verified(_ packet: Data, command: SMB2Command, key: SMB21SigningKey) throws -> SMB2Header {
-        let header = try SMB2Header(decoding: packet)
-        guard header.command == command, header.messageID == messageID, header.sessionID == sessionID,
-              header.treeID == treeID, header.nextCommand == 0 else { throw USMBError.correlationMismatch }
+        let header = try correlated(packet, command: command)
         guard header.flags == 9 else { throw USMBError.invalidSignature }
         try key.verify(packet)
         return header
     }
+
+    func verified(_ reply: SMB311AuthenticatedReply, command: SMB2Command) throws -> SMB2Header {
+        // AEAD and protection-level correlation are already verified. Recheck
+        // against this operation's own ID, exact tree and command.
+        let header = try correlated(reply.packet, command: command)
+        guard header.flags == 1 else { throw USMBError.correlationMismatch }
+        return header
+    }
+
+    private func correlated(_ packet: Data, command: SMB2Command) throws -> SMB2Header {
+        let header = try SMB2Header(decoding: packet)
+        guard header.command == command, header.messageID == messageID, header.sessionID == sessionID,
+              header.treeID == treeID, header.nextCommand == 0 else { throw USMBError.correlationMismatch }
+        return header
+    }
+
 }
 
 struct SMB2ReadOnlyOpen: Sendable {
@@ -76,6 +90,11 @@ struct SMB2ReadOnlyOpen: Sendable {
 
     // MS-SMB2 2.2.13: CREATE is the wire verb even for an existing-file open.
     func encode(using key: SMB21SigningKey) throws -> Data {
+        try key.sign(encodeForEncryption())
+    }
+
+    /// Inner SMB message for the encrypted transform; not a plaintext send path.
+    func encodeForEncryption() throws -> Data {
         var bytes = exchange.request(.create)
         bytes.put(UInt16(57))
         bytes.put(UInt8(0)) // SecurityFlags
@@ -92,12 +111,19 @@ struct SMB2ReadOnlyOpen: Sendable {
         bytes.put(UInt32(0)); bytes.put(UInt32(0)) // No create contexts.
         if name.isEmpty { bytes.put(UInt8(0)) } // Root: no name, Buffer still present.
         else { bytes.data.append(name) }
-        return try key.sign(bytes.data)
+        return bytes.data
     }
 
     // MS-SMB2 2.2.14: only an existing, regular file with no contexts.
     func decode(_ packet: Data, using key: SMB21SigningKey) throws -> (id: SMB2ReadFileID, size: UInt64, credits: UInt16) {
-        let header = try exchange.verified(packet, command: .create, key: key)
+        try decodeVerified(packet, header: exchange.verified(packet, command: .create, key: key))
+    }
+
+    func decode(_ reply: SMB311AuthenticatedReply) throws -> (id: SMB2ReadFileID, size: UInt64, credits: UInt16) {
+        try decodeVerified(reply.packet, header: exchange.verified(reply, command: .create))
+    }
+
+    private func decodeVerified(_ packet: Data, header: SMB2Header) throws -> (id: SMB2ReadFileID, size: UInt64, credits: UInt16) {
         guard header.status == .success else { throw USMBError.serverStatus(header.status) }
         let reader = WireReader(packet)
         guard reader.count == 152, reader.le(64, as: UInt16.self) == 89,
@@ -129,17 +155,29 @@ struct SMB2BoundedRead: Sendable {
     }
 
     func encode(using key: SMB21SigningKey) throws -> Data {
+        try key.sign(encodeForEncryption())
+    }
+
+    /// Inner SMB message for the encrypted transform; not a plaintext send path.
+    func encodeForEncryption() throws -> Data {
         var bytes = exchange.request(.read)
         bytes.put(UInt16(49)); bytes.put(UInt8(0)); bytes.put(UInt8(0))
         bytes.put(UInt32(count)); bytes.put(offset)
         file.write(to: &bytes)
         bytes.put(UInt32(0)); bytes.put(UInt32(0)); bytes.put(UInt32(0))
         bytes.put(UInt16(0)); bytes.put(UInt16(0)); bytes.put(UInt8(0))
-        return try key.sign(bytes.data)
+        return bytes.data
     }
 
     func decode(_ packet: Data, using key: SMB21SigningKey) throws -> (data: Data, credits: UInt16) {
-        let header = try exchange.verified(packet, command: .read, key: key)
+        try decodeVerified(packet, header: exchange.verified(packet, command: .read, key: key))
+    }
+
+    func decode(_ reply: SMB311AuthenticatedReply) throws -> (data: Data, credits: UInt16) {
+        try decodeVerified(reply.packet, header: exchange.verified(reply, command: .read))
+    }
+
+    private func decodeVerified(_ packet: Data, header: SMB2Header) throws -> (data: Data, credits: UInt16) {
         let reader = WireReader(packet)
         if header.status.rawValue == 0xc000_0011 { // STATUS_END_OF_FILE
             // SMB2.1 ERROR response: 8 fixed bytes and Buffer[1] even with zero byte count.
@@ -164,15 +202,27 @@ struct SMB2ReadFileClose: Sendable {
     let file: SMB2ReadFileID
 
     func encode(using key: SMB21SigningKey) throws -> Data {
+        try key.sign(encodeForEncryption())
+    }
+
+    /// Inner SMB message for the encrypted transform; not a plaintext send path.
+    func encodeForEncryption() throws -> Data {
         guard file.valid else { throw SMB2ReadWireError.invalidRange }
         var bytes = exchange.request(.close)
         bytes.put(UInt16(24)); bytes.put(UInt16(0)); bytes.put(UInt32(0))
         file.write(to: &bytes)
-        return try key.sign(bytes.data)
+        return bytes.data
     }
 
     func decode(_ packet: Data, using key: SMB21SigningKey) throws -> UInt16 {
-        let header = try exchange.verified(packet, command: .close, key: key)
+        try decodeVerified(packet, header: exchange.verified(packet, command: .close, key: key))
+    }
+
+    func decode(_ reply: SMB311AuthenticatedReply) throws -> UInt16 {
+        try decodeVerified(reply.packet, header: exchange.verified(reply, command: .close))
+    }
+
+    private func decodeVerified(_ packet: Data, header: SMB2Header) throws -> UInt16 {
         guard header.status == .success else { throw USMBError.serverStatus(header.status) }
         let reader = WireReader(packet)
         guard reader.count == 124, reader.le(64, as: UInt16.self) == 60
