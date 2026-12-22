@@ -2,7 +2,7 @@
 import Foundation
 import Network
 
-/// Direct TCP framing over a one-shot Network.framework connection.
+/// Direct TCP framing over a sequential Network.framework connection.
 /// Callers choose the destination explicitly; there is no network discovery.
 public actor SMB2NetworkTransport: SMB2Transport {
     private let connection: NWConnection
@@ -10,6 +10,7 @@ public actor SMB2NetworkTransport: SMB2Transport {
     private let maximum: Int
     private var started = false
     private var closed = false
+    private var exchanging = false
 
     public init(host: String, port: UInt16 = 445, timeout: Duration = .seconds(10),
                 maximumPayload: Int = DirectTCP.defaultMaximumPayload) throws {
@@ -28,16 +29,19 @@ public actor SMB2NetworkTransport: SMB2Transport {
 
     public func exchange(_ request: Data) async throws -> Data {
         guard !closed else { throw USMBError.transportClosed }
-        guard !started else { throw USMBError.transportBusy }
+        guard !exchanging else { throw USMBError.transportBusy }
         let framed = try DirectTCP.frame(request, maximum: maximum)
+        let connect = !started
         started = true
+        exchanging = true
+        defer { exchanging = false }
         let connection = self.connection
         let timeout = self.timeout
         let maximum = self.maximum
         do {
-            return try await withTaskCancellationHandler {
+            let response = try await withTaskCancellationHandler {
                 try await withThrowingTaskGroup(of: Data.self) { group in
-                    group.addTask { try await Self.transfer(framed, over: connection, maximum: maximum) }
+                    group.addTask { try await Self.transfer(framed, over: connection, connect: connect, maximum: maximum) }
                     group.addTask {
                         try await Task.sleep(for: timeout)
                         throw USMBError.timeout
@@ -49,27 +53,32 @@ public actor SMB2NetworkTransport: SMB2Transport {
             } onCancel: {
                 connection.cancel()
             }
+            try Task.checkCancellation()
+            guard !closed else { throw USMBError.transportClosed }
+            return response
         } catch {
             close()
             throw error
         }
     }
 
-    private static func transfer(_ framed: Data, over connection: NWConnection, maximum: Int) async throws -> Data {
+    private static func transfer(_ framed: Data, over connection: NWConnection, connect: Bool, maximum: Int) async throws -> Data {
         try await withTaskCancellationHandler {
-            let (states, emitter) = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready: emitter.yield(()); emitter.finish()
-                case .failed(let error): emitter.finish(throwing: error)
-                case .cancelled: emitter.finish(throwing: USMBError.transportClosed)
-                default: break
+            if connect {
+                let (states, emitter) = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
+                connection.stateUpdateHandler = { state in
+                    switch state {
+                    case .ready: emitter.yield(()); emitter.finish()
+                    case .failed(let error): emitter.finish(throwing: error)
+                    case .cancelled: emitter.finish(throwing: USMBError.transportClosed)
+                    default: break
+                    }
                 }
+                try Task.checkCancellation()
+                connection.start(queue: DispatchQueue(label: "USMB.DirectTCP"))
+                var iterator = states.makeAsyncIterator()
+                guard try await iterator.next() != nil else { throw CancellationError() }
             }
-            try Task.checkCancellation()
-            connection.start(queue: DispatchQueue(label: "USMB.DirectTCP"))
-            var iterator = states.makeAsyncIterator()
-            guard try await iterator.next() != nil else { throw CancellationError() }
             try Task.checkCancellation()
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 connection.send(content: framed, completion: .contentProcessed { error in

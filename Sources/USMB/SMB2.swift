@@ -6,6 +6,7 @@ public enum USMBError: Error, Equatable, Sendable {
     case invalidFrameLength(Int), invalidFramePrefix, truncatedFrame
     case correlationMismatch, serverStatus(SMBStatus)
     case transportClosed, transportBusy, timeout
+    case authenticationIncomplete, authenticationRoundLimit, creditExhausted, malformedLogoff
 }
 
 public struct SMBStatus: RawRepresentable, Hashable, Sendable {
