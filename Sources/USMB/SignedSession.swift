@@ -8,6 +8,7 @@ public actor SMB21SignedSession {
     public nonisolated let sessionID: UInt64
     private let transport: any SMB2Transport
     private let key: SMB21SigningKey
+    private let restrictedShare: SMB2SharePath?
     private var nextMessageID: UInt64
     private var remainingCredits: Int
 
@@ -40,11 +41,13 @@ public actor SMB21SignedSession {
     private var state = State.open
 
     private init(negotiation: SMB2Negotiation, sessionID: UInt64, transport: any SMB2Transport,
-                 key: SMB21SigningKey, nextMessageID: UInt64, remainingCredits: Int) {
+                 key: SMB21SigningKey, nextMessageID: UInt64, remainingCredits: Int,
+                 restrictedShare: SMB2SharePath?) {
         self.negotiation = negotiation
         self.sessionID = sessionID
         self.transport = transport
         self.key = key
+        self.restrictedShare = restrictedShare
         self.nextMessageID = nextMessageID
         self.remainingCredits = remainingCredits
     }
@@ -63,13 +66,40 @@ public actor SMB21SignedSession {
     public static func establish(over transport: any SMB2Transport,
                                  authenticatingWith provider: any SMB2AuthenticationProvider,
                                  clientID: UUID = UUID()) async throws -> SMB21SignedSession {
+        try await establish(over: transport, clientID: clientID, restrictedShare: nil,
+                            step: { try await provider.step(serverToken: $0) },
+                            completedKey: { try await provider.completedSigningKey() },
+                            discard: { await provider.discard() })
+    }
+
+    #if canImport(Network)
+    /// Explicitly authorized NTLMv2-only route. It never uses the independent
+    /// peer-identity contract of the public injected-provider API.
+    static func connectExplicitNTLM(to endpoint: ExplicitNTLMEndpoint,
+                                    credentials: ExplicitNTLMCredentials) async throws -> SMB21SignedSession {
+        try Task.checkCancellation()
+        let transport = try SMB2NetworkTransport(host: endpoint.path.server, port: endpoint.port)
+        let provider = ExplicitNTLMProvider(credentials: credentials)
+        return try await establish(over: transport, clientID: UUID(), restrictedShare: endpoint.path,
+                                   step: { try await provider.step(serverToken: $0) },
+                                   completedKey: { try await provider.completedSigningKey() },
+                                   discard: { await provider.discard() })
+    }
+    #endif
+
+    private static func establish(
+        over transport: any SMB2Transport, clientID: UUID, restrictedShare: SMB2SharePath?,
+        step: @Sendable (Data?) async throws -> Data?,
+        completedKey: @Sendable () async throws -> SMB21SigningKey,
+        discard: @Sendable () async -> Void
+    ) async throws -> SMB21SignedSession {
         var discarded = false
         do {
             try Task.checkCancellation()
             let packet = try await transport.exchange(SMB2NegotiateRequest(clientID: clientID).encode())
             try Task.checkCancellation()
             let negotiated = try SMB2Negotiation(decoding: packet, messageID: 0)
-            var token = try await provider.step(serverToken: negotiated.securityBlob.isEmpty ? nil : negotiated.securityBlob)
+            var token = try await step(negotiated.securityBlob.isEmpty ? nil : negotiated.securityBlob)
             var credits = Int(negotiated.creditsGranted)
             var sessionID: UInt64 = 0
             for messageID in UInt64(1)...8 {
@@ -91,22 +121,22 @@ public actor SMB21SignedSession {
                     // standard unsigned challenge, never an unsigned success.
                     guard reply.header.flags == 1 else { throw USMBError.invalidSignature }
                     guard messageID < 8 else { throw USMBError.authenticationRoundLimit }
-                    token = try await provider.step(serverToken: reply.token)
+                    token = try await step(reply.token)
                 case .success:
                     guard reply.header.flags == 9 else { throw USMBError.invalidSignature }
                     if !reply.token.isEmpty,
-                       try await provider.step(serverToken: reply.token) != nil {
+                       try await step(reply.token) != nil {
                         throw USMBError.authenticationIncomplete
                     }
                     try Task.checkCancellation()
-                    let key = try await provider.completedSigningKey()
+                    let key = try await completedKey()
                     try reply.verifySuccess(using: key)
                     discarded = true
-                    await provider.discard()
+                    await discard()
                     try Task.checkCancellation()
                     return SMB21SignedSession(negotiation: negotiated, sessionID: sessionID,
                                               transport: transport, key: key, nextMessageID: messageID + 1,
-                                              remainingCredits: credits)
+                                              remainingCredits: credits, restrictedShare: restrictedShare)
                 default:
                     throw USMBError.serverStatus(reply.header.status)
                 }
@@ -114,7 +144,7 @@ public actor SMB21SignedSession {
             throw USMBError.authenticationRoundLimit
         } catch {
             await transport.close()
-            if !discarded { await provider.discard() }
+            if !discarded { await discard() }
             throw error
         }
     }
@@ -122,6 +152,7 @@ public actor SMB21SignedSession {
     /// One direct disk tree per session. A stale handle is never sent to the server.
     func connectDisk(_ path: SMB2SharePath) async throws -> DiskTree {
         try requireIdle()
+        if let restrictedShare, path != restrictedShare { throw ExplicitNTLMError.wrongShare }
         guard activeTree == nil else { throw TreeStateError.alreadyConnected }
         state = .connectingTree
         do {
