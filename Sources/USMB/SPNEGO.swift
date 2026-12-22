@@ -12,17 +12,38 @@ enum SPNEGO {
     private static let spnegoOID = Data([0x2b, 0x06, 0x01, 0x05, 0x05, 0x02])
     private static let ntlmOID = Data([0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0x37, 0x02, 0x02, 0x0a])
     private static let maxToken = 65_000
+    static var ntlmMechanismList: Data { tlv(0x30, tlv(0x06, ntlmOID)) }
 
     /// Only offer NTLM, without negotiation flags, MIC or alternate mechanisms.
     static func initial(mechanismToken: Data) throws -> Data {
         try checkMechanismToken(mechanismToken)
         return tlv(0x60, tlv(0x06, spnegoOID) + tlv(0xa0, tlv(0x30,
-            tlv(0xa0, tlv(0x30, tlv(0x06, ntlmOID))) + tlv(0xa2, tlv(0x04, mechanismToken)))))
+            tlv(0xa0, ntlmMechanismList) + tlv(0xa2, tlv(0x04, mechanismToken)))))
     }
 
     static func response(mechanismToken: Data) throws -> Data {
         try checkMechanismToken(mechanismToken)
         return tlv(0xa1, tlv(0x30, tlv(0xa2, tlv(0x04, mechanismToken))))
+    }
+
+    /// A reciprocal NTLM mechListMIC continuation, not a mechanism token.
+    static func micResponse(_ mic: Data) throws -> Data {
+        guard mic.count == 16 else { throw SPNEGOError.malformedToken }
+        return tlv(0xa1, tlv(0x30, tlv(0xa3, tlv(0x04, mic))))
+    }
+
+    static func acceptIncompleteMIC(_ token: Data) throws -> Data {
+        var seq = try responseSequence(token)
+        guard try unwrap(0x0a, in: seq.read(0xa0)) == Data([1])
+        else { throw SPNEGOError.malformedToken }
+        if seq.nextTag == 0xa1 {
+            guard try unwrap(0x06, in: seq.read(0xa1)) == ntlmOID
+            else { throw SPNEGOError.unsupportedMechanism }
+        }
+        let mic = try unwrap(0x04, in: seq.read(0xa3))
+        try seq.end()
+        guard mic.count == 16 else { throw SPNEGOError.malformedToken }
+        return mic
     }
 
     /// Inspect the SMB NEGOTIATE security blob (server-first NegTokenInit2).
@@ -81,6 +102,11 @@ enum SPNEGO {
         if state == Data([2]) { throw SPNEGOError.rejected }
         if state == Data([3]) || seq.nextTag == 0xa3 { throw SPNEGOError.unsupportedMIC }
         guard state == Data([0]) else { throw SPNEGOError.malformedToken }
+        if seq.nextTag == 0xa1 {
+            guard try unwrap(0x06, in: seq.read(0xa1)) == ntlmOID
+            else { throw SPNEGOError.unsupportedMechanism }
+        }
+        if seq.nextTag == 0xa3 { throw SPNEGOError.unsupportedMIC }
         try seq.end()
     }
 

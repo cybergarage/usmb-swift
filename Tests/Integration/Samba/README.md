@@ -34,3 +34,15 @@ Startup runs `testparm` and waits for an authenticated directory listing. The re
 No host data is mounted. No external authentication service, published discovery port, permanent account, or real credential is needed. Container IDs and labels are unique; cleanup only removes the matching test container and its anonymous volume. A forcibly killed Python process or stopped daemon may interrupt cleanup. Inspect remaining resources with `docker ps -a --filter label=org.cybergarage.usmb.harness`, then verify the label and remove only the named fixture with `docker rm -f -v <name>`.
 
 References: [Samba server configuration](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html), [smbclient](https://www.samba.org/samba/docs/current/man-html/smbclient.1.html), [smbpasswd](https://www.samba.org/samba/docs/current/man-html/smbpasswd.8.html).
+
+### Opt-in signed SESSION_SETUP and LOGOFF from Swift
+
+On macOS with a local Docker daemon, from this directory:
+
+```sh
+python3 harness.py --dialect SMB2_10 --protection sign --swift-auth
+```
+
+This runs only against the isolated, loopback-published Samba fixture. The harness generates a password per run and passes only the path to an owner-only temporary file to Swift. The file and labeled container are removed when the harness exits normally, on test failure, or on a handled interrupt. The test validates a signed session and signed LOGOFF, then requires Samba to reject a wrong password. It supports reciprocal SPNEGO mechListMIC for the NTLM-only, no-key-exchange profile per [RFC 4178 §5](https://www.rfc-editor.org/rfc/rfc4178#section-5), [MS-NLMP SIGNKEY](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/524cdccb-563e-4793-92b0-7bc321fce096) and [extended-session-security MAC](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/a92716d5-d164-4960-9e15-300f4eef44a8).
+
+The provider and signing primitive for the SPNEGO MIC are test-only. No default provider, macOS credential-store access, production support or independent NTLM server identity proof is provided. The live test is opt-in; CI runs the synthetic MIC tests and the existing isolated Samba reference matrix independently.
