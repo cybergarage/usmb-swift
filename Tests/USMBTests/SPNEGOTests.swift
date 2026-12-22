@@ -32,6 +32,20 @@ final class SPNEGOTests: XCTestCase {
         XCTAssertThrowsError(try SPNEGO.challenge(from: challenge + Data([0])))
     }
 
+    func testReciprocalNTLMOnlyMICWire() throws {
+        let mic = Data(repeating: 7, count: 16)
+        let micField = wrap(0xa3, wrap(4, mic))
+        XCTAssertEqual(SPNEGO.ntlmMechanismList, sequence(oid))
+        XCTAssertEqual(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa1, oid) + micField)), mic)
+        XCTAssertEqual(try SPNEGO.micResponse(mic), wrap(0xa1, sequence(micField)))
+        try SPNEGO.requireComplete(response(0, fields: wrap(0xa1, oid)))
+        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(0, fields: micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa1, Data([6, 2, 0x2a, 3])) + micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa3, wrap(4, Data([1]))))))
+        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa2, wrap(4, Data([1]))) + micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: micField + micField)))
+    }
+
     func testFinalAndNoncanonicalLengths() throws {
         try SPNEGO.requireComplete(response(0))
         XCTAssertThrowsError(try SPNEGO.requireComplete(response(2)))
