@@ -181,6 +181,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         if swift_probe:
             env = os.environ.copy()
             env["USMB_TEST_LOOPBACK_PORT"] = str(port)
+            env["USMB_TEST_PROTECTION"] = protection
             env["USMB_TEST_EXPECT_DIALECT_MISMATCH"] = "0" if dialect == "SMB2_10" else "1"
             subprocess.run(("swift", "test", "--filter", "SMB2LiveProbeTests"),
                            cwd=Path(__file__).resolve().parents[3], env=env, check=True, timeout=180)
@@ -225,8 +226,8 @@ def main():
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be a high port (1024–65535)")
     if args.swift_probe and (args.matrix or args.no_publish or args.hold or args.print_config
-                             or args.protection != "sign"):
-        parser.error("--swift-probe requires a single loopback-published signing case")
+                             or (args.protection != "sign" and args.dialect != "SMB3_11")):
+        parser.error("--swift-probe requires a single loopback-published signing case or SMB3_11 encryption case")
     if args.swift_auth and (args.swift_probe or args.matrix or args.no_publish or args.hold
                             or args.print_config or (args.dialect, args.protection) != ("SMB2_10", "sign")):
         parser.error("--swift-auth requires a single loopback-published SMB2_10 signing case")
