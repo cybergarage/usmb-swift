@@ -8,9 +8,17 @@ public actor SMB21SignedSession {
     public nonisolated let sessionID: UInt64
     private let transport: any SMB2Transport
     private let key: SMB21SigningKey
-    private let nextMessageID: UInt64
-    private let remainingCredits: Int
-    private enum State: Equatable, Sendable { case open, loggingOff, closed }
+    private var nextMessageID: UInt64
+    private var remainingCredits: Int
+
+    struct DiskTree: Equatable, Sendable {
+        let treeID: UInt32
+        // A newly connected tree can reuse a server-issued tree ID.
+        fileprivate let generation: UUID
+    }
+    enum TreeStateError: Error, Equatable { case alreadyConnected, inactiveTree }
+    private var activeTree: DiskTree?
+    private enum State: Equatable, Sendable { case open, connectingTree, disconnectingTree, loggingOff, closed }
     private var state = State.open
 
     private init(negotiation: SMB2Negotiation, sessionID: UInt64, transport: any SMB2Transport,
@@ -93,26 +101,86 @@ public actor SMB21SignedSession {
         }
     }
 
+    /// One direct disk tree per session. A stale handle is never sent to the server.
+    func connectDisk(_ path: SMB2SharePath) async throws -> DiskTree {
+        try requireIdle()
+        guard activeTree == nil else { throw TreeStateError.alreadyConnected }
+        state = .connectingTree
+        do {
+            let request = SMB2TreeConnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
+                                                 path: path, supportsMultiCredit: supportsMultiCredit)
+            let packet = try await transport.exchange(request.encode(using: key))
+            try checkReply(while: .connectingTree)
+            let reply = try SMB2TreeConnectReply(decoding: packet, request: request, using: key)
+            remainingCredits += Int(reply.creditsGranted)
+            let tree = DiskTree(treeID: reply.treeID, generation: UUID())
+            activeTree = tree
+            state = .open
+            return tree
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    func disconnectDisk(_ tree: DiskTree) async throws {
+        try requireIdle()
+        guard activeTree == tree else { throw TreeStateError.inactiveTree }
+        state = .disconnectingTree
+        do {
+            let request = SMB2TreeDisconnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
+                                                    treeID: tree.treeID, supportsMultiCredit: supportsMultiCredit)
+            let packet = try await transport.exchange(request.encode(using: key))
+            try checkReply(while: .disconnectingTree)
+            remainingCredits += Int(try request.verifyReply(packet, using: key))
+            activeTree = nil
+            state = .open
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    private var supportsMultiCredit: Bool { negotiation.capabilities.contains(.largeMTU) }
+
+    private func requireIdle() throws {
+        switch state {
+        case .open: return
+        case .closed: throw USMBError.transportClosed
+        case .connectingTree, .disconnectingTree, .loggingOff: throw USMBError.transportBusy
+        }
+    }
+
+    private func reserveRequest() throws -> UInt64 {
+        try Task.checkCancellation()
+        guard remainingCredits > 0 else { throw USMBError.creditExhausted }
+        guard nextMessageID < UInt64.max else { throw USMBError.transportClosed }
+        let id = nextMessageID
+        nextMessageID += 1
+        remainingCredits -= 1
+        return id
+    }
+
+    private func checkReply(while expected: State) throws {
+        try Task.checkCancellation()
+        guard state == expected else { throw USMBError.transportClosed }
+    }
+
     /// Send and verify LOGOFF, then close even when the exchange fails.
     public func logoff() async throws {
-        switch state {
-        case .open: state = .loggingOff
-        case .loggingOff: throw USMBError.transportBusy
-        case .closed: throw USMBError.transportClosed
-        }
+        try requireIdle()
+        state = .loggingOff
         do {
-            try Task.checkCancellation()
-            guard remainingCredits > 0 else { throw USMBError.creditExhausted }
+            let id = try reserveRequest()
             var writer = WireWriter(data: SMB2Header.synchronousRequest(
-                command: .logoff, messageID: nextMessageID, sessionID: sessionID,
-                creditCharge: negotiation.capabilities.contains(.largeMTU) ? 1 : 0))
+                command: .logoff, messageID: id, sessionID: sessionID,
+                creditCharge: supportsMultiCredit ? 1 : 0))
             writer.put(UInt16(4))
             writer.put(UInt16(0))
             let packet = try await transport.exchange(key.sign(writer.data))
-            try Task.checkCancellation()
-            guard state == .loggingOff else { throw USMBError.transportClosed }
+            try checkReply(while: .loggingOff)
             let header = try SMB2Header(decoding: packet)
-            guard header.command == .logoff, header.messageID == nextMessageID,
+            guard header.command == .logoff, header.messageID == id,
                   header.sessionID == sessionID, header.treeID == 0, header.nextCommand == 0
             else { throw USMBError.correlationMismatch }
             guard header.flags == 9 else { throw USMBError.invalidSignature }
@@ -131,6 +199,7 @@ public actor SMB21SignedSession {
     public func close() async {
         guard state != .closed else { return }
         state = .closed
+        activeTree = nil
         await transport.close()
     }
 }

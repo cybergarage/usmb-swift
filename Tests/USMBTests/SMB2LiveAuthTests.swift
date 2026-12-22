@@ -89,7 +89,7 @@ private actor FixtureNTLMProvider: SMB2AuthenticationProvider {
 
 @MainActor
 final class SMB2LiveAuthTests: XCTestCase {
-    func testSambaSignedSessionAndWrongPassword() async throws {
+    func testSambaSignedSessionDiskTreeAndWrongPassword() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let path = env["USMB_TEST_AUTH_FILE"], let portText = env["USMB_TEST_LOOPBACK_PORT"]
         else { throw XCTSkip("Run the isolated Samba harness with --swift-auth") }
@@ -101,6 +101,9 @@ final class SMB2LiveAuthTests: XCTestCase {
         XCTAssertEqual(session.negotiation.dialect, .smb210)
         XCTAssertTrue(session.negotiation.securityMode.contains(.signingRequired))
         XCTAssertNotEqual(session.sessionID, 0)
+        let disk = try await session.connectDisk(SMB2SharePath(server: "127.0.0.1", share: "fixtures"))
+        XCTAssertNotEqual(disk.treeID, 0)
+        try await session.disconnectDisk(disk)
         try await session.logoff()
         do {
             try await session.logoff()

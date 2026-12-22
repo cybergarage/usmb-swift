@@ -40,6 +40,119 @@ final class SignedSessionTests: XCTestCase {
         return writer.data
     }
 
+    private func treeReply(_ command: SMB2Command, _ id: UInt64, tree: UInt32 = 29,
+                           credits: UInt16 = 1, shareType: UInt8 = 1) -> Data {
+        var writer = replyHeader(command, messageID: id, sessionID: 17)
+        var treeField = WireWriter()
+        treeField.put(tree)
+        writer.data.replaceSubrange(36..<40, with: treeField.data)
+        var creditField = WireWriter()
+        creditField.put(credits)
+        writer.data.replaceSubrange(14..<16, with: creditField.data)
+        if command == .treeConnect {
+            writer.put(UInt16(16)); writer.put(shareType); writer.put(UInt8(0))
+            for _ in 0..<3 { writer.put(UInt32(0)) }
+        } else {
+            writer.put(UInt16(4)); writer.put(UInt16(0))
+        }
+        return writer.data
+    }
+
+    func testDiskTreeSequentialIDsAndStaleHandleRejection() async throws {
+        let key = try SMB21SigningKey(Data(0..<16))
+        let transport = SessionFixture(replies: [
+            negotiation(), try key.sign(setup(1)),
+            try key.sign(treeReply(.treeConnect, 2)),
+            try key.sign(treeReply(.treeDisconnect, 3)),
+            try key.sign(treeReply(.treeConnect, 4)),
+            try key.sign(treeReply(.treeDisconnect, 5)), try key.sign(logoff(6))
+        ])
+        let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
+        let path = try SMB2SharePath(server: "127.0.0.1", share: "fixtures")
+        let first = try await session.connectDisk(path)
+        do { _ = try await session.connectDisk(path); XCTFail("expected duplicate rejection") }
+        catch { XCTAssertEqual(error as? SMB21SignedSession.TreeStateError, .alreadyConnected) }
+        try await session.disconnectDisk(first)
+        let second = try await session.connectDisk(path)
+        XCTAssertEqual(first.treeID, second.treeID)
+        XCTAssertNotEqual(first, second)
+        do { try await session.disconnectDisk(first); XCTFail("expected stale handle rejection") }
+        catch { XCTAssertEqual(error as? SMB21SignedSession.TreeStateError, .inactiveTree) }
+        try await session.disconnectDisk(second)
+        try await session.logoff()
+        let packets = await transport.requests
+        let headers = try packets.map { try SMB2Header(decoding: $0) }
+        XCTAssertEqual(headers.map(\.messageID), [0, 1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(headers.map(\.treeID), [0, 0, 0, 29, 0, 29, 0])
+        for packet in packets.dropFirst(2) { try key.verify(packet) }
+    }
+
+    func testTreeTransportFailureAndInvalidSignedReplyCloseSession() async throws {
+        let key = try SMB21SigningKey(Data(0..<16))
+        var badSignature = try key.sign(treeReply(.treeConnect, 2))
+        badSignature[48] ^= 1
+        let invalid = [
+            badSignature, treeReply(.treeConnect, 2),
+            try key.sign(treeReply(.treeConnect, 2, tree: 0)),
+            try key.sign(treeReply(.treeConnect, 2, shareType: 2)),
+            try key.sign(treeReply(.treeConnect, 3))
+        ]
+        let path = try SMB2SharePath(server: "127.0.0.1", share: "fixtures")
+        for replies in invalid.map({ [$0] }) + [[]] {
+            let transport = SessionFixture(replies: [negotiation(), try key.sign(setup(1))] + replies)
+            let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
+            do { _ = try await session.connectDisk(path); XCTFail("expected failed tree") }
+            catch { /* expected */ }
+            let closes = await transport.closes
+            XCTAssertEqual(closes, 1)
+            do { try await session.logoff(); XCTFail("expected closed transport") }
+            catch { XCTAssertEqual(error as? USMBError, .transportClosed) }
+        }
+    }
+
+    func testTreeCreditsAndMismatchedDisconnectFailClosed() async throws {
+        let key = try SMB21SigningKey(Data(0..<16))
+        let path = try SMB2SharePath(server: "127.0.0.1", share: "fixtures")
+        for (credits, expected): (UInt16, USMBError) in [(0, .creditExhausted), (1, .correlationMismatch)] {
+            let transport = SessionFixture(replies: [negotiation(), try key.sign(setup(1)),
+                try key.sign(treeReply(.treeConnect, 2, credits: credits)),
+                try key.sign(treeReply(.treeDisconnect, 3, tree: 30))])
+            let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
+            let tree = try await session.connectDisk(path)
+            do { try await session.disconnectDisk(tree); XCTFail("expected failed disconnect") }
+            catch { XCTAssertEqual(error as? USMBError, expected) }
+            let packets = await transport.requests.count
+            let closes = await transport.closes
+            XCTAssertEqual(packets, credits == 0 ? 3 : 4)
+            XCTAssertEqual(closes, 1)
+        }
+    }
+
+    func testTreeExchangesSerializeAndCloseDuringReplyCannotPublishHandle() async throws {
+        let key = try SMB21SigningKey(Data(0..<16))
+        let transport = SessionFixture(replies: [negotiation(), try key.sign(setup(1)),
+            try key.sign(treeReply(.treeConnect, 2))], pauseAt: 3)
+        let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
+        let path = try SMB2SharePath(server: "127.0.0.1", share: "fixtures")
+        let connecting = Task { try await session.connectDisk(path) }
+        for _ in 0..<200 {
+            if await transport.isPaused { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let paused = await transport.isPaused
+        XCTAssertTrue(paused)
+        if paused {
+            do { try await session.logoff(); XCTFail("expected busy") }
+            catch { XCTAssertEqual(error as? USMBError, .transportBusy) }
+            await session.close()
+        }
+        await transport.release()
+        do { _ = try await connecting.value; XCTFail("expected closing to invalidate the pending handle") }
+        catch { XCTAssertEqual(error as? USMBError, .transportClosed) }
+        let sent = await transport.requests.count
+        XCTAssertEqual(sent, 3)
+    }
+
     func testSignedSessionUsesSameTransportAndClosesAfterVerifiedLogoff() async throws {
         let key = try SMB21SigningKey(Data(0..<16))
         let transport = SessionFixture(replies: [negotiation(), setup(1, continuing: true),
