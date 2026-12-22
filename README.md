@@ -50,6 +50,28 @@ do {
 
 The client offers one directory cursor at a time, with bounded pages, file-size metadata, and read-only byte ranges. Each file call opens an existing regular file, then closes it; no writes, deletes or truncation are possible. Distinguish an empty filtered page from completed enumeration using `finished`. A short read can contain more available data after that chunk; use `data.count` to advance and an empty read to detect EOF. The file can change between calls. Cancellation or unverified wire replies invalidate the client; network/credential errors are not automatically retried.
 
+### Process a file without buffering it all
+
+For media or large files, consume each bounded range before asking for the next. The chunk limit is the lower of the server's negotiated maximum and 64 KiB. This example hashes each chunk and does not hold the entire file in memory:
+
+```swift
+import CryptoKit
+
+let components = ["album", "写真.jpg"]
+let chunkSize = min(32 * 1024, client.maximumReadBytes)
+var offset: UInt64 = 0
+var hash = SHA256()
+while true {
+    let part = try await client.read(components: components, offset: offset, maximumBytes: chunkSize)
+    if part.data.isEmpty { break }
+    hash.update(data: part.data)  // Or pass the bytes to a bounded consumer.
+    offset += UInt64(part.data.count)
+}
+let digest = hash.finalize()
+```
+
+This API reopens the file at each offset; it is not a snapshot and does not provide an open-file stream handle. If the file can change, decide whether to stop or restart when its observed size changes, and enforce your application's byte or time budget. Cancel the task or call `close()` to abandon the connection. Reconnect explicitly after a timeout, remote permission error or transport loss; the client does not silently retry or resume.
+
 ## Session wire groundwork
 
 The package also encodes and parses SMB 2.1 SESSION_SETUP token envelopes. On Apple platforms the low-level signer uses CryptoKit HMAC-SHA256, and the success verifier rejects unsigned, invalid-signature, guest, and null sessions. The one-shot probe still closes after NEGOTIATE. Separately, `SMB21SignedSession.establish` drives up to eight SESSION_SETUP exchanges on a fresh, exclusively owned transport using a caller-supplied provider. It returns only after the provider has completed mutual authentication and the final SMB response signature verifies. The public injected-provider API has no built-in mechanism or OS credential-store lookup. SMB signing verifies possession of the session key and message integrity; it is not mutual peer-identity proof. A future NTLM-only provider must not assert peer authentication on the strength of signing alone. It supports a signed LOGOFF with response-signature verification and closes the connection on failure, cancellation, or explicit close. This low-level injected-provider session type does not expose the tree and file operations; use the read-only share client for those. The state machine and cleanup are verified with synthetic tokens and keyed fixtures, and an opt-in isolated Samba fixture with a test-only provider.

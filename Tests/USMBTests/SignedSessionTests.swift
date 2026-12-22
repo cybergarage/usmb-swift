@@ -59,11 +59,12 @@ final class SignedSessionTests: XCTestCase {
     }
 
     #if canImport(Network)
-    private func publicClient(with replies: [Data], pauseAt: Int? = nil)
+    private func publicClient(with replies: [Data], pauseAt: Int? = nil,
+                              injectedFailure: (request: Int, error: USMBError)? = nil)
         async throws -> (SMB21ReadOnlyClient, SessionFixture) {
         let key = try SMB21SigningKey(Data(0..<16))
         let transport = SessionFixture(replies: [negotiation(), try key.sign(setup(1)),
-            try key.sign(treeReply(.treeConnect, 2))] + replies, pauseAt: pauseAt)
+            try key.sign(treeReply(.treeConnect, 2))] + replies, pauseAt: pauseAt, injectedFailure: injectedFailure)
         let session = try await SMB21SignedSession.establish(over: transport, authenticatingWith: TokenFixture(key: key))
         let tree = try await session.connectDisk(SMB2SharePath(server: "127.0.0.1", share: "fixtures"))
         return (SMB21ReadOnlyClient(session: session, tree: tree), transport)
@@ -94,6 +95,22 @@ final class SignedSessionTests: XCTestCase {
         catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .closed) }
         let closes = await transport.closes
         XCTAssertEqual(closes, 1)
+    }
+
+    func testReadOnlyClientClosesOnInFlightTimeoutOrConnectionLoss() async throws {
+        for failure: USMBError in [.timeout, .transportClosed] {
+            let (client, transport) = try await publicClient(with: [Data()], injectedFailure: (4, failure))
+            do { _ = try await client.fileMetadata(components: ["sample.txt"]); XCTFail("expected transport failure") }
+            catch { XCTAssertEqual(error as? USMBError, failure) }
+            let requests = await transport.requests
+            XCTAssertEqual(requests.count, 4)
+            XCTAssertEqual(try SMB2Header(decoding: requests[3]).command, .create)
+            do { _ = try await client.openDirectory(); XCTFail("client reused failed connection") }
+            catch { XCTAssertEqual(error as? SMB21ReadOnlyError, .closed) }
+            await client.close()
+            let closes = await transport.closes
+            XCTAssertEqual(closes, 1)
+        }
     }
 
     func testReadOnlyClientCancellationClosesAndPreventsConcurrentOperation() async throws {
@@ -327,15 +344,19 @@ private actor SessionFixture: SMB2Transport {
     private(set) var requests: [Data] = []
     private(set) var closes = 0
     let pauseAt: Int?
+    let injectedFailure: (request: Int, error: USMBError)?
     private var paused: CheckedContinuation<Void, Never>?
     private var released = false
     var isPaused: Bool { paused != nil }
-    init(replies: [Data], pauseAt: Int? = nil) { self.replies = replies; self.pauseAt = pauseAt }
+    init(replies: [Data], pauseAt: Int? = nil, injectedFailure: (request: Int, error: USMBError)? = nil) {
+        self.replies = replies; self.pauseAt = pauseAt; self.injectedFailure = injectedFailure
+    }
     func release() { released = true; paused?.resume(); paused = nil }
     func exchange(_ request: Data) async throws -> Data {
         guard closes == 0, requests.count < replies.count else { throw USMBError.transportClosed }
         let reply = replies[requests.count]
         requests.append(request)
+        if let injectedFailure, requests.count == injectedFailure.request { throw injectedFailure.error }
         if requests.count == pauseAt, !released {
             await withCheckedContinuation { paused = $0 }
         }
