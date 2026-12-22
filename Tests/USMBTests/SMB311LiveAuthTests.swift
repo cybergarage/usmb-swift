@@ -13,7 +13,7 @@ private enum SMB311FixtureError: Error, Equatable {
 /// authentication provider or independent NTLM server-identity assertion.
 @MainActor
 final class SMB311LiveAuthTests: XCTestCase {
-    func testSambaAuthenticatedAndEncryptedTreeAndLogoff() async throws {
+    func testSambaAuthenticatedAndEncryptedReadOnlyOperations() async throws {
         let env = ProcessInfo.processInfo.environment
         guard let file = env["USMB_TEST_AUTH_FILE"], let portText = env["USMB_TEST_LOOPBACK_PORT"],
               let helper = env["USMB_TEST_CMAC_HELPER"]
@@ -22,6 +22,14 @@ final class SMB311LiveAuthTests: XCTestCase {
         let password = try readDisposablePassword(file)
         let transport = try SMB2NetworkTransport(host: "127.0.0.1", port: port)
         try await exercise(transport, password: password, helper: helper)
+
+        let tampered = try SMB2NetworkTransport(host: "127.0.0.1", port: port)
+        do {
+            try await exercise(tampered, password: password, helper: helper, tamperEncryptedReply: true)
+            XCTFail("A corrupted encrypted Samba reply was accepted")
+        } catch let error as SMB311ProtectionError {
+            XCTAssertEqual(error, .badTag)
+        }
 
         let wrong = String(repeating: password.first == "0" ? "1" : "0", count: 48)
         let rejected = try SMB2NetworkTransport(host: "127.0.0.1", port: port)
@@ -33,7 +41,8 @@ final class SMB311LiveAuthTests: XCTestCase {
         }
     }
 
-    private func exercise(_ transport: any SMB2Transport, password: String, helper: String) async throws {
+    private func exercise(_ transport: any SMB2Transport, password: String, helper: String,
+                          tamperEncryptedReply: Bool = false) async throws {
         let provider = FixtureNTLMProvider(password: password)
         do {
             let request = SMB311NegotiateRequest(signingProfile: .aes128CMAC)
@@ -79,9 +88,10 @@ final class SMB311LiveAuthTests: XCTestCase {
                 await provider.discard()
 
                 let protector = try SMB311Protection(keys: keys, sessionID: sessionID)
-                try await encryptedTreeAndLogoff(transport, protector: protector, sessionID: sessionID,
-                                                  initialID: messageID + 1, initialCredits: credits,
-                                                  multiCredit: negotiated.capabilities.contains(.largeMTU))
+                try await encryptedReadOnly(transport, protector: protector, sessionID: sessionID,
+                                            initialID: messageID + 1, initialCredits: credits,
+                                            multiCredit: negotiated.capabilities.contains(.largeMTU),
+                                            tamperEncryptedReply: tamperEncryptedReply)
                 await transport.close()
                 return
             }
@@ -93,12 +103,30 @@ final class SMB311LiveAuthTests: XCTestCase {
         }
     }
 
-    private func encryptedTreeAndLogoff(
+    private func encryptedReadOnly(
         _ transport: any SMB2Transport, protector: SMB311Protection, sessionID: UInt64,
-        initialID: UInt64, initialCredits: Int, multiCredit: Bool
+        initialID: UInt64, initialCredits: Int, multiCredit: Bool, tamperEncryptedReply: Bool
     ) async throws {
         var id = initialID
         var credits = initialCredits
+        var tamper = tamperEncryptedReply
+        func sendEncrypted(_ wire: Data) async throws -> SMB311AuthenticatedReply {
+            guard credits > 0 else { throw SMB311FixtureError.exhausted }
+            let protected = try await protector.protectRequest(wire, mode: .encrypted)
+            var received = try await transport.exchange(protected)
+            if tamper {
+                tamper = false
+                // Corrupt only the local synthetic test's encrypted response tag.
+                guard received.count >= 52, received[0] == 0xfd else { throw SMB311FixtureError.helperFailure }
+                received[4] ^= 1
+            }
+            let verified = try await protector.verifyEncryptedReply(received)
+            let header = try SMB2Header(decoding: verified.packet)
+            id += 1
+            credits = credits - 1 + Int(header.credits)
+            return verified
+        }
+
         func roundTrip(_ command: SMB2Command, tree: UInt32? = nil, body: Data) async throws -> Data {
             guard credits > 0 else { throw SMB311FixtureError.exhausted }
             var wire = SMB2Header.synchronousRequest(
@@ -108,15 +136,11 @@ final class SMB311LiveAuthTests: XCTestCase {
                 wire.replaceSubrange(36..<40, with: field.data)
             }
             wire.append(body)
-            let protected = try await protector.protectRequest(wire, mode: .encrypted)
-            let received = try await transport.exchange(protected)
-            let verified = try await protector.verifyReply(received)
-            let header = try SMB2Header(decoding: verified)
+            let verified = try await sendEncrypted(wire)
+            let header = try SMB2Header(decoding: verified.packet)
             guard header.status == .success else { throw USMBError.serverStatus(header.status) }
             if let tree, header.treeID != tree { throw USMBError.correlationMismatch }
-            id += 1
-            credits = credits - 1 + Int(header.credits)
-            return verified
+            return verified.packet
         }
         let path = try SMB2SharePath(server: "127.0.0.1", share: "fixtures").encoded
         var connect = WireWriter()
@@ -129,6 +153,51 @@ final class SMB311LiveAuthTests: XCTestCase {
               tree.data[66] == 1, tree.le(68, as: UInt32.self) & 3 == 0,
               tree.le(72, as: UInt32.self) & 8 == 0
         else { throw SMB2TreeWireError.unsupportedShare }
+        func fileExchange() -> SMB2ReadExchange {
+            SMB2ReadExchange(messageID: id, sessionID: sessionID, treeID: treeID,
+                             supportsMultiCredit: multiCredit)
+        }
+        func close(_ file: SMB2ReadFileID) async throws {
+            let request = SMB2ReadFileClose(exchange: fileExchange(), file: file)
+            _ = try await request.decode(sendEncrypted(request.encodeForEncryption()))
+        }
+        func list(_ path: SMB2ReadOnlyPath?) async throws -> (entries: [SMB2DirectoryEntry], pages: Int) {
+            let open = SMB2ReadOnlyOpen(exchange: fileExchange(), directory: path)
+            let directory = try await open.decode(sendEncrypted(open.encodeForEncryption())).id
+            var entries: [SMB2DirectoryEntry] = []
+            for pageNumber in 0..<10 { // Synthetic fixture has at most 20 files.
+                let request = SMB2QueryDirectory(exchange: fileExchange(), fileID: directory,
+                                                 restart: pageNumber == 0, maximumBytes: 576)
+                let page = try await request.decode(sendEncrypted(request.encodeForEncryption()))
+                if page.finished {
+                    try await close(directory)
+                    return (entries, pageNumber)
+                }
+                entries += page.entries
+            }
+            throw SMB311FixtureError.exhausted
+        }
+
+        let root = try await list(nil)
+        XCTAssertTrue(root.entries.contains { $0.name == "nested" && $0.isDirectory })
+        let nested = try await list(SMB2ReadOnlyPath(components: ["nested"]))
+        XCTAssertEqual(nested.entries.map(\.name), ["sample.txt"])
+        XCTAssertEqual(nested.entries.first?.isDirectory, false)
+        let paged = try await list(SMB2ReadOnlyPath(components: ["paged"]))
+        XCTAssertGreaterThan(paged.pages, 1)
+        XCTAssertEqual(paged.entries.map(\.name).sorted(), (0..<20).map { String(format: "entry-%02d.txt", $0) })
+
+        let open = try SMB2ReadOnlyOpen(exchange: fileExchange(), path: SMB2ReadOnlyPath(components: ["nested", "sample.txt"]))
+        let file = try await open.decode(sendEncrypted(open.encodeForEncryption()))
+        let request = try SMB2BoundedRead(exchange: fileExchange(), file: file.id, offset: 0, count: 4096)
+        let data = try await request.decode(sendEncrypted(request.encodeForEncryption())).data
+        XCTAssertEqual(data, Data("uSMB interoperability fixture\n".utf8))
+        XCTAssertEqual(file.size, UInt64(data.count))
+        let eof = try SMB2BoundedRead(exchange: fileExchange(), file: file.id, offset: file.size, count: 1)
+        let terminal = try await eof.decode(sendEncrypted(eof.encodeForEncryption()))
+        XCTAssertTrue(terminal.data.isEmpty)
+        try await close(file.id)
+
         var simpleBody = WireWriter()
         simpleBody.put(UInt16(4)); simpleBody.put(UInt16(0))
         let disconnect = try await roundTrip(.treeDisconnect, tree: treeID, body: simpleBody.data)

@@ -29,6 +29,11 @@ struct SMB2QueryDirectory: Sendable {
     let maximumBytes: Int
 
     func encode(using key: SMB21SigningKey) throws -> Data {
+        try key.sign(encodeForEncryption())
+    }
+
+    /// Inner SMB message for the encrypted transform; not a plaintext send path.
+    func encodeForEncryption() throws -> Data {
         guard fileID.valid, (576...Self.bufferSize).contains(maximumBytes) else { throw SMB2ReadWireError.invalidRange }
         var wire = exchange.request(.queryDirectory)
         wire.put(UInt16(33))
@@ -41,11 +46,18 @@ struct SMB2QueryDirectory: Sendable {
         wire.put(UInt16(96)); wire.put(UInt16(2))
         wire.put(UInt32(maximumBytes))
         wire.put(UInt16(42))
-        return try key.sign(wire.data)
+        return wire.data
     }
 
     func decode(_ packet: Data, using key: SMB21SigningKey) throws -> SMB2DirectoryPage {
-        let header = try exchange.verified(packet, command: .queryDirectory, key: key)
+        try decodeVerified(packet, header: exchange.verified(packet, command: .queryDirectory, key: key))
+    }
+
+    func decode(_ reply: SMB311AuthenticatedReply) throws -> SMB2DirectoryPage {
+        try decodeVerified(reply.packet, header: exchange.verified(reply, command: .queryDirectory))
+    }
+
+    private func decodeVerified(_ packet: Data, header: SMB2Header) throws -> SMB2DirectoryPage {
         let wire = WireReader(packet)
         if header.status.rawValue == 0x8000_0006 || (restart && header.status.rawValue == 0xc000_000f) {
             // STATUS_NO_MORE_FILES or (first query only) STATUS_NO_SUCH_FILE.

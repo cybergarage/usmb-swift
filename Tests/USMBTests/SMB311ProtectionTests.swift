@@ -67,6 +67,15 @@ final class SMB311ProtectionTests: XCTestCase {
         catch { XCTAssertEqual(error as? SMB311ProtectionError, .replay) }
     }
 
+    func testEncryptedReplyTypeRejectsSignedOnlyTraffic() async throws {
+        let client = try protector()
+        _ = try await client.protectRequest(echo(7), mode: .signed)
+        do {
+            _ = try await client.verifyEncryptedReply(signedIncoming)
+            XCTFail("A signed-only SMB3 packet was exposed as an authenticated-encrypted reply")
+        } catch { XCTAssertEqual(error as? SMB311ProtectionError, .invalidMessage) }
+    }
+
     func testGCMRejectsModifiedTagCiphertextAndHeader() async throws {
         for offset in [0, 4, 20, 32, 36, 42, 44, 52, 119] {
             let client = try protector()

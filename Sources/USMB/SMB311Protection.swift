@@ -32,6 +32,13 @@ struct SMB311TrafficKeys: Sendable {
     }
 }
 
+/// Produced only after AEAD and request/session verification, not by parsing
+/// raw or signed-only bytes.
+struct SMB311AuthenticatedReply: Sendable {
+    let packet: Data
+    fileprivate init(_ packet: Data) { self.packet = packet }
+}
+
 /// Internal client-side protection for a single synchronous request in flight.
 /// An instance must own its keys exclusively for the lifetime of one session;
 /// it is not wired to a real session or negotiated default yet.
@@ -105,6 +112,13 @@ actor SMB311Protection {
             closed = true
             throw error
         }
+    }
+
+    func verifyEncryptedReply(_ packet: Data) throws -> SMB311AuthenticatedReply {
+        guard !closed else { throw SMB311ProtectionError.closed }
+        guard let pending else { throw SMB311ProtectionError.noRequest }
+        guard case .encrypted = pending.mode else { throw SMB311ProtectionError.invalidMessage }
+        return SMB311AuthenticatedReply(try verifyReply(packet))
     }
 
     /// No plaintext or packet is returned before authentication and exact

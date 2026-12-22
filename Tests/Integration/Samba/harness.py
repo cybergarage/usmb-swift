@@ -174,7 +174,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()
