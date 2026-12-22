@@ -11,12 +11,15 @@ cd Tests/Integration/Samba
 python3 -B -m unittest -v
 python3 harness.py --print-config --dialect SMB3_11 --protection encrypt
 python3 harness.py --matrix --no-publish
+python3 harness.py --dialect SMB2_10 --protection sign --swift-probe
+python3 harness.py --dialect SMB3_11 --protection sign --swift-probe
 python3 harness.py --dialect SMB3_11 --protection encrypt --hold
 ```
 
 - Default: SMB 3.1.1 with encryption required; host port `127.0.0.1:10445`. Use `--port` to select a different high port. The host probe checks the mapping and TCP reachability; in-container probes run the reference SMB client.
 - `--no-publish`: the container has no attached external network (`--network none`), and reference probes use container loopback. Recommended for CI. The image may need to be pulled before the first run; use the immutable reference in `image.lock`.
 - `--matrix`: runs seven cases serially. Signing is mandatory throughout; the signing-only profile disables encryption to isolate the signing path. The encryption profile requires encryption globally. This does not require an encrypted request also to carry a standalone SMB signature. SMB1, guest access, NTLMv1, and SMB2.1 encryption are not included.
+- `--swift-probe`: after the reference checks, runs the Swift package’s live SMB2.1 NEGOTIATE test against the same isolated server on loopback. SMB3-only fixtures must reject the unsupported SMB2.1 probe. It does not authenticate or receive credentials. Ordinary `swift test` skips this test when the fixture port is not provided.
 - `--hold`: keeps one tested instance alive for a local Swift client or simulator, and prints how to retrieve the generated credential explicitly. The account is `WORKGROUP\fixture`, the share is `fixtures`, and the test file is `nested/sample.txt`. Use the disposable password only against this instance; do not copy it into logs or CI transcripts. An actual iPhone cannot reach a Mac’s loopback address. Any physical-device test needs a separately authorized, isolated-network design.
 
 | Dialect | Signing-only | Encryption required |
