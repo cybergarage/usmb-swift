@@ -72,6 +72,17 @@ let digest = hash.finalize()
 
 This API reopens the file at each offset; it is not a snapshot and does not provide an open-file stream handle. If the file can change, decide whether to stop or restart when its observed size changes, and enforce your application's byte or time budget. Cancel the task or call `close()` to abandon the connection. Reconnect explicitly after a timeout, remote permission error or transport loss; the client does not silently retry or resume.
 
+### macOS SMB discovery
+
+Open `Package.swift` in Xcode or run the SwiftPM executable on macOS:
+
+```sh
+swift run usmbsearch
+swift run usmbsearch --timeout 10
+```
+
+`usmbsearch` browses Bonjour service advertisements (`_smb._tcp.local.`) using Apple's Foundation API. The browse and concurrent service resolutions share one bounded window (default 5 seconds, allowed 1–30), with at most 256 active services. Each output JSON line gives the advertised fully qualified hostname, port and sorted service names; repeat advertisements with the same DNS hostname and port are combined. It does not authenticate, connect to the SMB server, enumerate shares or sweep IP addresses. The hostname/port are **advertised data, not proof of TCP reachability, identity, dialect, or SMB signing/encryption compatibility**. Unadvertised servers will not appear; an empty result does not establish the absence of SMB. Unresolved advertisements or a reached cap can cause incomplete results (stderr warning), and a Bonjour browsing failure exits nonzero. Independently verify any endpoint before using `usmb`.
+
 ### macOS command-line example
 
 ```sh
@@ -85,7 +96,7 @@ The commands ask for username, domain and password without echo. For noninteract
 
 ### Integrating an iOS app
 
-Link only the `USMB` SwiftPM library product, not the macOS executable. Access to a NAS on the LAN needs the app's own purpose string and physical-device permission testing; see Apple's [local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). The package uses direct TCP to one explicitly selected endpoint and does not browse Bonjour or request multicast. The app must decide when to prompt for access and credentials, handle a denied permission and canceled playback, and avoid collecting credentials in app diagnostics. Simulator builds and disposable Samba interoperability are not App Store review, real-device, background playback, or multi-vendor NAS validation. The public client does not offer encrypted SMB 3 or independent NTLM server identity. Devices requiring those features are outside its supported scope.
+Link only the `USMB` SwiftPM library product, not the macOS executables. Access to a NAS on the LAN needs the app's own purpose string and physical-device permission testing; see Apple's [local network privacy guidance](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy). The USMB library uses direct TCP to one explicitly selected endpoint and does not browse Bonjour or request multicast; the separate macOS-only usmbsearch executable performs Bonjour discovery. The app must decide when to prompt for access and credentials, handle a denied permission and canceled playback, and avoid collecting credentials in app diagnostics. Simulator builds and disposable Samba interoperability are not App Store review, real-device, background playback, or multi-vendor NAS validation. The public client does not offer encrypted SMB 3 or independent NTLM server identity. Devices requiring those features are outside its supported scope.
 
 ## Session wire groundwork
 
