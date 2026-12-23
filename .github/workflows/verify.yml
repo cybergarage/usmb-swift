@@ -29,6 +29,16 @@ jobs:
           result=$?
           set -e
           test "$result" -eq 2
+      - name: Search CLI help and argument validation
+        run: |
+          swift build --product usmbsearch
+          search="$(swift build --show-bin-path)/usmbsearch"
+          "$search" --help
+          set +e
+          "$search" --timeout 0
+          result=$?
+          set -e
+          test "$result" -eq 2
       - name: iOS simulator build
         run: xcodebuild -scheme USMB -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO build
 
