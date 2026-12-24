@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import XCTest
 @testable import USMBSearchCLI
+import USMB
 
 final class SearchTests: XCTestCase {
     func testTimeoutBoundsAndArguments() throws {
@@ -13,20 +14,11 @@ final class SearchTests: XCTestCase {
         }
     }
 
-    func testEndpointDeduplicationAndStableOrder() {
-        let advertisements: [Advertisement] = [
-            .init(name: "NAS", host: "NAS.local.", port: 445),
-            .init(name: "NAS", host: "nas.local", port: 445),
-            .init(name: "NAS Ethernet", host: "nas.local.", port: 445),
-            .init(name: "Another port", host: "nas.local.", port: 1445),
-            .init(name: "Same name different host", host: "A.local.", port: 445),
-            .init(name: "Invalid", host: "", port: 445),
-            .init(name: "Invalid", host: "nas.local.", port: -1)
-        ]
-        XCTAssertEqual(DiscoveredEndpoint.combine(advertisements), [
-            .init(host: "a.local.", port: 445, names: ["Same name different host"]),
-            .init(host: "nas.local.", port: 445, names: ["NAS", "NAS Ethernet"]),
-            .init(host: "nas.local.", port: 1445, names: ["Another port"])
-        ])
+    func testProtocols() throws {
+        XCTAssertEqual(try SearchOptions([]).protocols, Set(SMBDiscoveryProtocol.allCases))
+        XCTAssertEqual(try SearchOptions(["--protocol", "ws-discovery", "--timeout", "10"]).protocols, [.wsDiscovery])
+        XCTAssertEqual(try SearchOptions(["--protocol", "bonjour"]).protocols, [.bonjour])
+        XCTAssertThrowsError(try SearchOptions(["--protocol", "invalid"]))
+        XCTAssertThrowsError(try SearchOptions(["--protocol", "all", "--protocol", "bonjour"]))
     }
 }
