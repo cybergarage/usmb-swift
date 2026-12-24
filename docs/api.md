@@ -1,0 +1,66 @@
+# Read-only client API
+
+The public read-only client is for a **specific trusted endpoint** only. It cannot independently verify the server's identity using NTLM. It requires explicit endpoint approval and caller-supplied credentials; it does not scan, read OS credentials, persist secrets, or retry with another dialect, guest, or unsigned SMB. Use only a trusted network and a server/share you control or can independently trust. SMB signing does not encrypt file contents.
+
+```swift
+import USMB
+
+let target = try SMB21ReadOnlyClient.Endpoint(
+    host: "files.example.test", port: 445, share: "photos",
+    trust: .callerTrustsThisEndpoint)
+let credentials = try SMB21ReadOnlyClient.Credentials(
+    user: suppliedUser, domain: suppliedDomain, password: suppliedPassword)
+let client = try await SMB21ReadOnlyClient.connect(to: target, credentials: credentials)
+do {
+    let directory = try await client.openDirectory()
+    while true {
+        let page = try await client.nextPage(directory)
+        for entry in page.entries { print(entry.name) }
+        if page.finished { break }
+    }
+    try await client.closeDirectory(directory)
+    // Components are relative to this share; not a free-form path or URL.
+    let firstChunk = try await client.read(components: ["holiday.jpg"], offset: 0, maximumBytes: 4096)
+    print(firstChunk.data.count)
+    try await client.disconnect()
+} catch {
+    await client.close()
+    throw error
+}
+```
+
+The client offers one directory cursor at a time, with bounded pages, file-size metadata, and read-only byte ranges. Each file call opens an existing regular file, then closes it; no writes, deletes or truncation are possible. Distinguish an empty filtered page from completed enumeration using `finished`. A short read can contain more available data after that chunk; use `data.count` to advance and an empty read to detect EOF. The file can change between calls. Cancellation or unverified wire replies invalidate the client; network/credential errors are not automatically retried.
+
+### Process a file without buffering it all
+
+For media or large files, consume each bounded range before asking for the next. The chunk limit is the lower of the server's negotiated maximum and 64 KiB. This example hashes each chunk and does not hold the entire file in memory:
+
+```swift
+import CryptoKit
+
+let components = ["album", "写真.jpg"]
+let chunkSize = min(32 * 1024, client.maximumReadBytes)
+var offset: UInt64 = 0
+var hash = SHA256()
+while true {
+    let part = try await client.read(components: components, offset: offset, maximumBytes: chunkSize)
+    if part.data.isEmpty { break }
+    hash.update(data: part.data)  // Or pass the bytes to a bounded consumer.
+    offset += UInt64(part.data.count)
+}
+let digest = hash.finalize()
+```
+
+This API reopens the file at each offset; it is not a snapshot and does not provide an open-file stream handle. If the file can change, decide whether to stop or restart when its observed size changes, and enforce your application's byte or time budget. Cancel the task or call `close()` to abandon the connection. Reconnect explicitly after a timeout, remote permission error or transport loss; the client does not silently retry or resume.
+
+## API surface
+
+| Operation | Purpose |
+| --- | --- |
+| `connect(to:credentials:)` | Authenticate and connect to an exact trusted disk share |
+| `openDirectory(components:)`, `nextPage(_:maximumBytes:)`, `closeDirectory(_:)` | Enumerate one directory in bounded pages |
+| `fileMetadata(components:)` | Observe file size |
+| `read(components:offset:maximumBytes:)` | Read a bounded byte range |
+| `disconnect()`, `close()` | Graceful signed logout or immediate abort |
+
+Use one operation at a time per client; close the active directory before reading a file. The client is an actor, but does not queue or multiplex concurrent operations. Multiple independent connections require separate clients. See [security](security.md) and [protocol](protocol.md).
