@@ -11,6 +11,7 @@ public actor SMB21SignedSession {
     private let restrictedShare: SMB2SharePath?
     private var nextMessageID: UInt64
     private var remainingCredits: Int
+    private var activePipe: SMB2ReadFileID?
 
     struct DiskTree: Equatable, Sendable {
         let treeID: UInt32
@@ -323,6 +324,130 @@ public actor SMB21SignedSession {
         }
     }
 
+    /// Internal-only fixed IPC$ tree, srvsvc pipe, and NetrShareEnum. No
+    /// general pipe/IOCTL interface escapes the session.
+    func enumerateShares(_ path: SMB2SharePath) async throws -> [SMBListedShare] {
+        try requireIdle()
+        guard path.share == "IPC$", restrictedShare == path,
+              activeTree == nil, activeFile == nil, directoryCursor == nil else { throw ExplicitNTLMError.wrongShare }
+        state = .fileOperation
+        do {
+            let request = SMB2TreeConnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
+                                                 path: path, supportsMultiCredit: supportsMultiCredit)
+            let response = try await transport.exchange(request.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let reply = try SMB2TreeConnectReply(decoding: response, request: request, using: key, expectedType: 2)
+            remainingCredits += Int(reply.creditsGranted)
+            let tree = DiskTree(treeID: reply.treeID, generation: UUID())
+            let opened = SMBSharePipeOpen(exchange: try fileExchange(tree))
+            let openResponse = try await transport.exchange(opened.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let (pipe, openCredits) = try opened.decode(openResponse, using: key)
+            remainingCredits += Int(openCredits)
+            activePipe = pipe
+
+            let bind = try await pipeFragments(SMBShareRPC.bind(call: 1), call: 1, tree: tree, pipe: pipe)
+            guard bind.count == 1 else { throw SMBShareEnumerationError.malformedRPC }
+            let limits = try SMBShareRPC.verifyBind(bind[0])
+            var resume: UInt32 = 0
+            var handles = Set<UInt32>()
+            var names = Set<String>()
+            var result = [SMBListedShare]()
+            var seenEntries = 0
+            var finished = false
+            for pageIndex in 0..<SMBShareRPC.maximumPages {
+                let call = UInt32(pageIndex + 2)
+                let query = SMBShareRPC.enumerate(call: call, resume: resume)
+                guard query.count <= limits.send else { throw SMBShareEnumerationError.limitExceeded }
+                let fragments = try await pipeFragments(query, call: call, tree: tree, pipe: pipe, fragmentLimit: limits.receive)
+                var stub = Data()
+                for fragment in fragments {
+                    let r = WireReader(fragment.body)
+                    if fragment.type == 3 {
+                        guard fragments.count == 1, r.count >= 16, r.le(4, as: UInt16.self) == 0 else { throw SMBShareEnumerationError.malformedRPC }
+                        throw SMBShareEnumerationError.rpcFault(r.le(8))
+                    }
+                    guard fragment.type == 2, r.count >= 8, r.le(4, as: UInt16.self) == 0,
+                          Int(r.le(0, as: UInt32.self)) <= SMBShareRPC.maximumStub,
+                          r.count - 8 <= SMBShareRPC.maximumStub - stub.count
+                    else { throw SMBShareEnumerationError.malformedRPC }
+                    stub.append(r.data.dropFirst(8))
+                }
+                let page = try SMBShareRPC.decodePage(stub)
+                seenEntries += page.entryCount
+                guard seenEntries <= SMBShareRPC.maximumEntries else { throw SMBShareEnumerationError.limitExceeded }
+                for share in page.shares {
+                    guard names.insert(share.name.lowercased()).inserted else { throw SMBShareEnumerationError.incompleteEnumeration }
+                    result.append(share)
+                }
+                if !page.more { finished = true; break }
+                guard let next = page.resume, handles.insert(next).inserted else { throw SMBShareEnumerationError.incompleteEnumeration }
+                resume = next
+            }
+            guard finished else { throw SMBShareEnumerationError.limitExceeded }
+            let closeRequest = SMB2ReadFileClose(exchange: try fileExchange(tree), file: pipe)
+            let closeReply = try await transport.exchange(closeRequest.encode(using: key))
+            try checkReply(while: .fileOperation)
+            remainingCredits += Int(try closeRequest.decode(closeReply, using: key))
+            activePipe = nil
+            let disconnect = SMB2TreeDisconnectRequest(messageID: try reserveRequest(), sessionID: sessionID,
+                                                       treeID: tree.treeID, supportsMultiCredit: supportsMultiCredit)
+            let disconnectReply = try await transport.exchange(disconnect.encode(using: key))
+            try checkReply(while: .fileOperation)
+            remainingCredits += Int(try disconnect.verifyReply(disconnectReply, using: key))
+            state = .open
+            return result
+        } catch {
+            await close()
+            throw error
+        }
+    }
+
+    private func pipeFragments(_ payload: Data, call: UInt32, tree: DiskTree,
+                               pipe: SMB2ReadFileID, fragmentLimit: Int = SMBShareRPC.maximumFragment) async throws -> [SMBShareRPC.Fragment] {
+        let max = Int(min(negotiation.maxTransactionSize, 65_536))
+        guard max >= 4280 else { throw SMBShareEnumerationError.limitExceeded }
+        let request = SMBSharePipeExchange(exchange: try fileExchange(tree), pipe: pipe, maximum: max, payload: payload)
+        let packet = try await pipeExchange(request.encode(using: key))
+        try checkReply(while: .fileOperation)
+        let (first, credits) = try request.decode(packet, using: key)
+        remainingCredits += Int(credits)
+        var buffer = first, fragments = [SMBShareRPC.Fragment]()
+        var received = first.count
+        for _ in 0..<256 {
+            while let fragment = try SMBShareRPC.takeFragment(from: &buffer, call: call, limit: fragmentLimit) {
+                guard (fragment.flags & 1 != 0) == fragments.isEmpty, fragments.count < 256,
+                      fragments.first.map({ $0.type == fragment.type }) ?? true
+                else { throw SMBShareEnumerationError.malformedRPC }
+                fragments.append(fragment)
+                if fragment.flags & 2 != 0 {
+                    guard buffer.isEmpty else { throw SMBShareEnumerationError.malformedRPC }
+                    return fragments
+                }
+            }
+            // Continue only on the exact same pipe. No file write requests.
+            let read = try SMB2BoundedRead(exchange: fileExchange(tree), file: pipe, offset: 0,
+                                           count: Int(min(negotiation.maxReadSize, 65_536)))
+            let reply = try await pipeExchange(read.encode(using: key))
+            try checkReply(while: .fileOperation)
+            let (data, credits) = try decodeSMBPipeRead(reply, request: read, key: key)
+            remainingCredits += Int(credits)
+            guard !data.isEmpty, data.count <= SMBShareRPC.maximumStub - received else {
+                throw SMBShareEnumerationError.limitExceeded
+            }
+            received += data.count
+            buffer.append(data)
+        }
+        throw SMBShareEnumerationError.limitExceeded
+    }
+
+    private func pipeExchange(_ request: Data) async throws -> SMBPipeReply {
+        #if canImport(Network)
+        if let network = transport as? SMB2NetworkTransport { return try await network.exchangePipe(request) }
+        #endif
+        return SMBPipeReply(packet: try await transport.exchange(request), pending: nil)
+    }
+
     private func fileExchange(_ tree: DiskTree) throws -> SMB2ReadExchange {
         SMB2ReadExchange(messageID: try reserveRequest(), sessionID: sessionID,
                          treeID: tree.treeID, supportsMultiCredit: supportsMultiCredit)
@@ -387,6 +512,7 @@ public actor SMB21SignedSession {
         guard state != .closed else { return }
         state = .closed
         activeTree = nil
+        activePipe = nil
         activeFile = nil
         directoryCursor = nil
         await transport.close()

@@ -10,12 +10,14 @@ enum CLI {
     Usage:
       usmb --host HOST --port PORT --share SHARE --trust-endpoint [--credentials-stdin]
            [--offset N] [--length N] list|stat|read [-- PATH_COMPONENT...]
+      usmb --host HOST --port PORT --trust-endpoint [--credentials-stdin] shares
 
     SMB 2.1 only, signing mandatory, no encryption or independent NTLM server identity.
     --trust-endpoint means you control or independently trust this exact endpoint.
     Enter credentials at no-echo prompts, or provide three UTF-8 stdin lines:
     username, domain (may be empty), password. No credential flags or environment values.
     list: NDJSON entries (empty path means root). stat: JSON size of an existing regular file.
+    shares: NDJSON visible disk shares; authenticated listing only.
     read: binary stdout; optional --offset and --length limit the range.
     """
 
@@ -23,10 +25,12 @@ enum CLI {
         case arguments, trust, credentials, changedOrTruncated
     }
 
-    private enum Command: String { case list, stat, read }
+    private enum Command: String { case list, stat, read, shares }
 
     private struct Arguments {
-        let endpoint: SMB21ReadOnlyClient.Endpoint
+        let endpoint: SMB21ReadOnlyClient.Endpoint?
+        let host: String
+        let port: UInt16
         let command: Command
         let components: [String]
         let fromStdin: Bool
@@ -59,14 +63,15 @@ enum CLI {
             }
             guard flags.contains("--trust-endpoint") else { throw Failure.trust }
             guard let selected, let host = values["--host"], let rawPort = values["--port"],
-                  let port = UInt16(rawPort), let share = values["--share"]
+                  let port = UInt16(rawPort), port > 0
             else { throw Failure.arguments }
             if index < arguments.count {
                 guard arguments[index] == "--" else { throw Failure.arguments }
                 index += 1
             }
             components = Array(arguments[index...])
-            guard selected == .list || !components.isEmpty else { throw Failure.arguments }
+            guard selected == .list || selected == .shares || !components.isEmpty else { throw Failure.arguments }
+            self.host = host; self.port = port
             command = selected
             fromStdin = flags.contains("--credentials-stdin")
             if let rawOffset = values["--offset"] {
@@ -78,8 +83,16 @@ enum CLI {
                 else { throw Failure.arguments }
                 self.length = length
             } else { length = nil }
-            endpoint = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: share,
-                                                       trust: .callerTrustsThisEndpoint)
+            if selected == .shares {
+                guard values["--share"] == nil, components.isEmpty else { throw Failure.arguments }
+                endpoint = nil
+                // Validate the server before prompting for secrets.
+                _ = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: "IPC$", trust: .callerTrustsThisEndpoint)
+            } else {
+                guard let share = values["--share"] else { throw Failure.arguments }
+                endpoint = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: share,
+                                                           trust: .callerTrustsThisEndpoint)
+            }
         }
     }
 
@@ -104,7 +117,17 @@ enum CLI {
         }
         do {
             let options = try Arguments(arguments)
-            let client = try await connect(options)
+            let credentials = try credentials(options)
+            if options.command == .shares {
+                let shares = try await SMB21ReadOnlyClient.shares(host: options.host, port: options.port,
+                                                                trust: .callerTrustsThisEndpoint, credentials: credentials)
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys]
+                for share in shares { try output(encoder.encode(share) + Data([10])) }
+                return
+            }
+            guard let endpoint = options.endpoint else { throw Failure.arguments }
+            let client = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
             do {
                 try await run(options, on: client)
                 try await client.disconnect()
@@ -127,6 +150,22 @@ enum CLI {
                 code = 2; message = "Could not read valid credentials."
             case Failure.changedOrTruncated:
                 code = 1; message = "The remote file changed or was truncated during the read."
+            case SMBShareEnumerationError.malformedRPC:
+                code = 1; message = "Malformed share enumeration RPC response."
+            case SMBShareEnumerationError.rejectedBind:
+                code = 1; message = "Share enumeration RPC bind rejected."
+            case SMBShareEnumerationError.limitExceeded:
+                code = 1; message = "Share enumeration safety limit exceeded."
+            case SMBShareEnumerationError.incompleteEnumeration:
+                code = 1; message = "Share enumeration could not complete."
+            case SMBShareEnumerationError.serverStatus(let status):
+                code = 1; message = String(format: "Share enumeration rejected (0x%08x).", status)
+            case SMBShareEnumerationError.rpcFault(let status):
+                code = 1; message = String(format: "Share enumeration RPC fault (0x%08x).", status)
+            case USMBError.correlationMismatch:
+                code = 1; message = "SMB reply correlation failed."
+            case USMBError.invalidSignature:
+                code = 1; message = "SMB reply signature verification failed."
             case USMBError.serverStatus(let status):
                 code = 1; message = String(format: "SMB request rejected (0x%08x).", status.rawValue)
             default:
@@ -137,7 +176,7 @@ enum CLI {
         }
     }
 
-    private static func connect(_ options: Arguments) async throws -> SMB21ReadOnlyClient {
+    private static func credentials(_ options: Arguments) throws -> SMB21ReadOnlyClient.Credentials {
         let user: String
         let domain: String
         let password: String
@@ -151,8 +190,7 @@ enum CLI {
             domain = try prompt("Domain (empty if none): ", maximum: 1024)
             password = try prompt("Password: ", maximum: 4096)
         }
-        let creds = try SMB21ReadOnlyClient.Credentials(user: user, domain: domain, password: password)
-        return try await SMB21ReadOnlyClient.connect(to: options.endpoint, credentials: creds)
+        return try SMB21ReadOnlyClient.Credentials(user: user, domain: domain, password: password)
     }
 
     private static func stdinLine(maximum: Int) throws -> String {
@@ -191,6 +229,7 @@ enum CLI {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         switch options.command {
+        case .shares: throw Failure.arguments
         case .list:
             let directory = try await client.openDirectory(components: options.components)
             while true {

@@ -41,9 +41,9 @@ def docker(*args, data=None, check=True, timeout=20):
     )
 
 
-def config(dialect, protection):
+def config(dialect, protection, enumeration_fixture=False):
     encryption = "required" if protection == "encrypt" else "off"
-    return f"""[global]
+    base = f"""[global]
     server role = standalone server
     workgroup = WORKGROUP
     netbios name = USMBFIXTURE
@@ -67,9 +67,15 @@ def config(dialect, protection):
     guest ok = no
     valid users = fixture
 """
+    if enumeration_fixture:
+        # Several kilobytes of NDR results force RPC response fragments and
+        # enough entries to exercise the preferred response size.
+        for name in ["media-%03d" % i for i in range(80)] + ["hidden$"]:
+            base += f"\n[{name}]\n    path = /usmb/share\n    read only = yes\n    guest ok = no\n    valid users = fixture\n    comment = " + "Synthetic media share " * 20 + "\n"
+    return base
 
 
-def bundle(dialect, protection, password, paged_fixture=False, media_fixture=False):
+def bundle(dialect, protection, password, paged_fixture=False, media_fixture=False, enumeration_fixture=False):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         directories = ["usmb", "usmb/share", "usmb/share/nested"]
@@ -83,7 +89,7 @@ def bundle(dialect, protection, password, paged_fixture=False, media_fixture=Fal
             item.type, item.mode = tarfile.DIRTYPE, mode
             tar.addfile(item)
         for name, mode, data in (
-            ("usmb/smb.conf", 0o644, config(dialect, protection).encode()),
+            ("usmb/smb.conf", 0o644, config(dialect, protection, enumeration_fixture).encode()),
             ("usmb/password", 0o600, password),
             ("usmb/share/nested/sample.txt", 0o644, PAYLOAD),
         ):
@@ -249,6 +255,12 @@ def verify_cli(port, password):
 
     credentials = b"fixture\nWORKGROUP\n" + password
     flags = (*common, "--trust-endpoint", "--credentials-stdin")
+    share_flags = (*common[:4], "--trust-endpoint", "--credentials-stdin")
+    shares = call(*share_flags, "shares", credentials=credentials)
+    expected_shares = ["fixtures"] + ["media-%03d" % i for i in range(80)]
+    if shares.returncode != 0 or shares.stderr or sorted(json.loads(line)["name"] for line in shares.stdout.splitlines()) != expected_shares:
+        raise RuntimeError("usmb CLI signed share enumeration did not match fixture (exit " + str(shares.returncode) + ")")
+
     listed = call(*flags, "list", "--", "media", "日本語", credentials=credentials)
     if listed.returncode != 0 or listed.stderr or [json.loads(line) for line in listed.stdout.splitlines()] != [
         {"name": "標本.bin", "isDirectory": False, "size": MEDIA_BYTES},
@@ -271,10 +283,15 @@ def verify_cli(port, password):
     denied = call(*flags, "list", credentials=b"fixture\nWORKGROUP\n" + wrong)
     if denied.returncode != 1 or denied.stdout or b"c000006d" not in denied.stderr:
         raise RuntimeError("usmb CLI did not reject the wrong password")
+    denied_shares = call(*share_flags, "shares", credentials=b"fixture\nWORKGROUP\n" + wrong)
+    if denied_shares.returncode != 1 or denied_shares.stdout or b"c000006d" not in denied_shares.stderr:
+        raise RuntimeError("usmb CLI share enumeration did not reject the wrong password")
+    if password.strip() in denied_shares.stderr or wrong.strip() in denied_shares.stderr:
+        raise RuntimeError("usmb CLI reflected credentials during share enumeration")
     if password.strip() in denied.stderr or wrong.strip() in denied.stderr:
         raise RuntimeError("usmb CLI reflected credential input")
     verify_cli_noecho(binary, common, password)
-    print("PASS usmb CLI help/trust, no-echo TTY and stdin auth, Unicode listing, stat, binary full/range reads, wrong password",
+    print("PASS usmb CLI help/trust, no-echo TTY and stdin auth, signed share enumeration, Unicode listing, stat, binary full/range reads, wrong password",
           flush=True)
 
 
@@ -291,7 +308,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth or swift_cli))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth or swift_cli, enumeration_fixture=swift_cli))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()

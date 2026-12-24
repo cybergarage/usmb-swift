@@ -50,6 +50,22 @@ public actor SMB21ReadOnlyClient {
         public var customMirror: Mirror { Mirror(self, children: [:]) }
     }
 
+    /// Enumerate visible disk shares from the explicitly trusted server.
+    /// The credentials are used only for a fresh signed IPC$ connection.
+    public static func shares(host: String, port: UInt16 = 445, trust: EndpointTrust,
+                              credentials: Credentials) async throws -> [SMBListedShare] {
+        guard case .callerTrustsThisEndpoint = trust else { throw SMBShareEnumerationError.unsupportedTrust }
+        let endpoint: ExplicitNTLMEndpoint
+        do { endpoint = try ExplicitNTLMEndpoint(host: host, port: port, share: "IPC$", trust: .callerTrustsThisEndpoint) }
+        catch { throw SMBShareEnumerationError.invalidEndpoint }
+        let session = try await SMB21SignedSession.connectExplicitNTLM(to: endpoint, credentials: credentials.value)
+        do {
+            let shares = try await session.enumerateShares(endpoint.path)
+            try await session.logoff()
+            return shares
+        } catch { await session.close(); throw error }
+    }
+
     /// An opaque handle scoped to the client that opened it.
     public struct Directory: Sendable, Equatable {
         fileprivate let handle: SMB21SignedSession.Directory
