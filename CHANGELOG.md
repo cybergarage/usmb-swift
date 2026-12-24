@@ -2,7 +2,7 @@
 
 All notable releases will be recorded here.
 
-## Unreleased (1.1.0)
+## 1.1.0 — server discovery
 
 - Public opt-in `SMBDiscovery` API for Bonjour and IPv4 WS-Discovery Computer candidates on iOS/macOS.
 - `usmbsearch` browses both concurrently, supports protocol selection and includes source/address evidence; existing JSON fields are retained.
