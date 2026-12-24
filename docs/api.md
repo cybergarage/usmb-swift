@@ -64,3 +64,16 @@ This API reopens the file at each offset; it is not a snapshot and does not prov
 | `disconnect()`, `close()` | Graceful signed logout or immediate abort |
 
 Use one operation at a time per client; close the active directory before reading a file. The client is an actor, but does not queue or multiplex concurrent operations. Multiple independent connections require separate clients. See [security](security.md) and [protocol](protocol.md).
+
+## Versioning and compatibility
+
+The initial stable release defines the source-level public interface of the `USMB` product. From 1.0.0, incompatible changes to this interface require a new major release, following [Semantic Versioning](https://semver.org/spec/v2.0.0.html). This is a source compatibility commitment, not a stable binary ABI or a promise of server compatibility beyond the documented protocol and tested configurations.
+
+| Public API group | Types |
+| --- | --- |
+| Read-only client | `SMB21ReadOnlyClient` and its public nested types, `SMB21ReadOnlyError` |
+| Transport and probe | `DirectTCP`, `DirectTCPDecoder`, `SMB2Transport`, `SMB2NetworkTransport`, `SMB2Negotiator` |
+| Public wire metadata | `USMBError`, `SMBStatus`, `SMB2Command`, `SMB2Dialect`, `SMB2Capabilities`, `SMB2SecurityMode`, `SMB2Header`, `SMB2NegotiateRequest`, `SMB2Negotiation` |
+| Advanced injected authentication | `SMB2SessionSetupRequest`, `SMB2SessionSetupReply`, `SMB21SigningKey`, `SMB2AuthenticationProvider`, `SMB21SignedSession` |
+
+Applications should prefer the read-only client unless they specifically need lower-level protocol functionality. Protocol internals, private types, and internal SMB 3.1.1 experiments are not public API. The package may add new compatible features; it does not promise encrypted SMB 3 interoperability in the 1.0 release.

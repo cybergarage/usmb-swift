@@ -73,6 +73,10 @@ swift run usmb --host files.example.test --port 445 --share photos --trust-endpo
 
 `usmbsearch` is Bonjour discovery only; it does not authenticate. `usmb` prompts for credentials without echo. See the [command reference](docs/commands.md).
 
+## API stability
+
+The first stable release targets the signed SMB 2.1 read-only client and its documented public interface. Releases follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html); see the [API compatibility policy](docs/api.md#versioning-and-compatibility). Internal SMB 3.1.1 experiments are outside this commitment.
+
 ## Documentation
 
 | Guide | Description |
@@ -86,6 +90,7 @@ swift run usmb --host files.example.test --port 445 --share photos --trust-endpo
 | [Compatibility](docs/compatibility.md) | Supported features, tested servers and limitations |
 | [Testing](docs/testing.md) | Unit tests, simulation and integration tests |
 | [Changelog](CHANGELOG.md) | Release changes |
+| [Release guide](docs/releasing.md) | SemVer, distribution and package indexing |
 
 ## License
 
