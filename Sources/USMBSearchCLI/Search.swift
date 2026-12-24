@@ -10,6 +10,7 @@ struct SearchOptions: Equatable {
     Browse local Bonjour SMB advertisements and IPv4 WS-Discovery computer
     responses concurrently. Default timeout: 5 seconds (1-30), protocol: all.
     Output: JSON lines with host, port, names, addresses and sources.
+    WSD uses bounded computer-name metadata when available.
     WS-Discovery is a candidate for TCP 445, not proof of SMB support.
     No SMB authentication, connection, share enumeration or port scanning.
     """

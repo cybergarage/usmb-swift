@@ -85,9 +85,9 @@ import USMB
 
 let result = try await SMBDiscovery.search(timeout: 5)
 for endpoint in result.endpoints {
-    print(endpoint.host, endpoint.port, endpoint.sources)
+    print(endpoint.host, endpoint.port, endpoint.names, endpoint.sources)
 }
 // For Bonjour without WS-Discovery: protocols: [.bonjour]
 ```
 
-Call from an explicit foreground browse action; cancellation throws `CancellationError`. The API returns partial success with separate `bonjour` and `wsDiscovery` statuses (`complete`, `partial`, `failed`, `disabled`). Complete means the bounded browse ended without a detected error, not a complete network inventory. WSD only identifies candidate computers; the advertised or assumed endpoint needs independent trust and compatibility checks before authentication. See [commands](commands.md) and [iOS privacy requirements](getting-started.md).
+Call from an explicit foreground browse action; cancellation throws `CancellationError`. The API returns partial success with separate `bonjour` and `wsDiscovery` statuses (`complete`, `partial`, `failed`, `disabled`). Complete means the bounded browse ended without a detected error, not a complete network inventory. WSD only identifies candidate computers; the advertised or assumed endpoint needs independent trust and compatibility checks before authentication. Names are unauthenticated display hints. Optional Windows WSD metadata can supply a computer name; Bonjour names remain preferred, and missing metadata never discards the IP candidate. See [WS-Discovery metadata](ws-discovery-metadata.md), [commands](commands.md) and [iOS privacy requirements](getting-started.md).
