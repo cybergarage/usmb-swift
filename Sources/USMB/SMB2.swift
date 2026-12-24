@@ -92,9 +92,13 @@ public struct SMB2NegotiateRequest: Sendable {
 
     /// This phase offers only SMB 2.1; no fallback to older or weaker dialects.
     public func encode(messageID: UInt64 = 0) -> Data {
+        return encode(messageID: messageID, requireSigning: true)
+    }
+
+    func encode(messageID: UInt64 = 0, requireSigning: Bool) -> Data {
         var writer = WireWriter(data: SMB2Header.negotiateRequest(messageID: messageID))
         writer.put(UInt16(36)); writer.put(UInt16(1))
-        writer.put(SMB2SecurityMode([.signingEnabled, .signingRequired]).rawValue)
+        writer.put((requireSigning ? SMB2SecurityMode([.signingEnabled, .signingRequired]) : .signingEnabled).rawValue)
         writer.put(UInt16(0)); writer.put(UInt32(0))
         let raw = clientID.uuid
         let guid = [raw.3, raw.2, raw.1, raw.0, raw.5, raw.4, raw.7, raw.6,

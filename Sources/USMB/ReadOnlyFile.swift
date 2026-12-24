@@ -50,9 +50,9 @@ struct SMB2ReadExchange: Sendable {
         return WireWriter(data: bytes)
     }
 
-    func verified(_ packet: Data, command: SMB2Command, key: SMB21SigningKey) throws -> SMB2Header {
+    func verified(_ packet: Data, command: SMB2Command, key: any SMB21WireProtection) throws -> SMB2Header {
         let header = try correlated(packet, command: command)
-        guard header.flags == 9 else { throw USMBError.invalidSignature }
+        guard header.flags == key.responseFlags else { throw USMBError.invalidSignature }
         try key.verify(packet)
         return header
     }
@@ -89,7 +89,7 @@ struct SMB2ReadOnlyOpen: Sendable {
     }
 
     // MS-SMB2 2.2.13: CREATE is the wire verb even for an existing-file open.
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         try key.sign(encodeForEncryption())
     }
 
@@ -115,7 +115,7 @@ struct SMB2ReadOnlyOpen: Sendable {
     }
 
     // MS-SMB2 2.2.14: only an existing, regular file with no contexts.
-    func decode(_ packet: Data, using key: SMB21SigningKey) throws -> (id: SMB2ReadFileID, size: UInt64, credits: UInt16) {
+    func decode(_ packet: Data, using key: any SMB21WireProtection) throws -> (id: SMB2ReadFileID, size: UInt64, credits: UInt16) {
         try decodeVerified(packet, header: exchange.verified(packet, command: .create, key: key))
     }
 
@@ -154,7 +154,7 @@ struct SMB2BoundedRead: Sendable {
         self.exchange = exchange; self.file = file; self.offset = offset; self.count = count
     }
 
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         try key.sign(encodeForEncryption())
     }
 
@@ -169,7 +169,7 @@ struct SMB2BoundedRead: Sendable {
         return bytes.data
     }
 
-    func decode(_ packet: Data, using key: SMB21SigningKey) throws -> (data: Data, credits: UInt16) {
+    func decode(_ packet: Data, using key: any SMB21WireProtection) throws -> (data: Data, credits: UInt16) {
         try decodeVerified(packet, header: exchange.verified(packet, command: .read, key: key))
     }
 
@@ -201,7 +201,7 @@ struct SMB2ReadFileClose: Sendable {
     let exchange: SMB2ReadExchange
     let file: SMB2ReadFileID
 
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         try key.sign(encodeForEncryption())
     }
 
@@ -214,7 +214,7 @@ struct SMB2ReadFileClose: Sendable {
         return bytes.data
     }
 
-    func decode(_ packet: Data, using key: SMB21SigningKey) throws -> UInt16 {
+    func decode(_ packet: Data, using key: any SMB21WireProtection) throws -> UInt16 {
         try decodeVerified(packet, header: exchange.verified(packet, command: .close, key: key))
     }
 

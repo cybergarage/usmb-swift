@@ -33,6 +33,15 @@ The commands ask for username, domain and password without echo. For noninteract
 
 The `shares` command emits one JSON object per visible disk share, excluding hidden, administrative, printer and IPC shares. See [share enumeration](share-enumeration.md) for limits and semantics.
 
+### Explicit guest mode
+
+```sh
+swift run usmb --host 192.168.1.10 --port 445 --trust-endpoint --guest shares
+swift run usmb --host 192.168.1.10 --port 445 --share photos --trust-endpoint --guest list
+```
+
+This is credential-free unsigned SMB 2.1, allowed only for an explicitly trusted local IPv4 literal. `--guest` cannot be combined with `--credentials-stdin`, does not prompt, and reports the guest, anonymous, or unclassified unsigned session on stderr; stdout retains the ordinary JSON/binary format. It rejects servers requiring signing instead of attempting to weaken their settings. There is no automatic guest fallback. A server may permit direct share access but deny share enumeration. See [guest access](guest-access.md).
+
 See [compatibility](compatibility.md) and [security](security.md) before authenticating.
 
 Discovery references: [Microsoft Probe](https://learn.microsoft.com/en-us/windows/win32/wsdapi/probe-message), [Microsoft publication service namespace](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-pbsd/f02386d8-6c3b-4d4c-9f3b-bc38385fe26c), [OASIS WS-Discovery 1.1](https://docs.oasis-open.org/ws-dd/discovery/1.1/os/wsdd-discovery-1.1-spec-os.html).

@@ -41,7 +41,7 @@ def docker(*args, data=None, check=True, timeout=20):
     )
 
 
-def config(dialect, protection, enumeration_fixture=False):
+def config(dialect, protection, enumeration_fixture=False, guest_fixture=False):
     encryption = "required" if protection == "encrypt" else "off"
     base = f"""[global]
     server role = standalone server
@@ -67,6 +67,24 @@ def config(dialect, protection, enumeration_fixture=False):
     guest ok = no
     valid users = fixture
 """
+    if guest_fixture:
+        if (dialect, protection) != ("SMB2_10", "sign"):
+            raise ValueError("Guest fixture requires SMB2_10")
+        base = base.replace("server signing = mandatory", "server signing = auto")
+        base = base.replace("map to guest = Never", "map to guest = Bad User")
+        base += """
+[public-photos]
+    path = /usmb/share
+    read only = yes
+    guest ok = yes
+    guest only = yes
+
+[hidden-public$]
+    path = /usmb/share
+    read only = yes
+    guest ok = yes
+    guest only = yes
+"""
     if enumeration_fixture:
         # Several kilobytes of NDR results force RPC response fragments and
         # enough entries to exercise the preferred response size.
@@ -75,7 +93,7 @@ def config(dialect, protection, enumeration_fixture=False):
     return base
 
 
-def bundle(dialect, protection, password, paged_fixture=False, media_fixture=False, enumeration_fixture=False):
+def bundle(dialect, protection, password, paged_fixture=False, media_fixture=False, enumeration_fixture=False, guest_fixture=False):
     out = io.BytesIO()
     with tarfile.open(fileobj=out, mode="w") as tar:
         directories = ["usmb", "usmb/share", "usmb/share/nested"]
@@ -89,7 +107,7 @@ def bundle(dialect, protection, password, paged_fixture=False, media_fixture=Fal
             item.type, item.mode = tarfile.DIRTYPE, mode
             tar.addfile(item)
         for name, mode, data in (
-            ("usmb/smb.conf", 0o644, config(dialect, protection, enumeration_fixture).encode()),
+            ("usmb/smb.conf", 0o644, config(dialect, protection, enumeration_fixture, guest_fixture).encode()),
             ("usmb/password", 0o600, password),
             ("usmb/share/nested/sample.txt", 0o644, PAYLOAD),
         ):
@@ -295,7 +313,80 @@ def verify_cli(port, password):
           flush=True)
 
 
-def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=False, swift_auth311=False, swift_cli=False):
+def verify_guest_cli(container, port, password, signing_required=False):
+    repo = Path(__file__).resolve().parents[3]
+    subprocess.run(("swift", "build", "--product", "usmb"), cwd=repo, check=True, timeout=180)
+    binary = str(Path(subprocess.check_output(("swift", "build", "--show-bin-path"), cwd=repo,
+                                              text=True, timeout=30).strip()) / "usmb")
+
+    def call(*args, credentials=b""):
+        return subprocess.run((binary, *args), input=credentials, capture_output=True, timeout=30)
+
+    root = ("--host", "127.0.0.1", "--port", str(port), "--trust-endpoint")
+    guest = (*root, "--guest", "--share", "public-photos")
+    if signing_required:
+        rejected = call(*guest, "list")
+        if rejected.returncode != 1 or rejected.stdout or b"server requires signing" not in rejected.stderr:
+            raise RuntimeError("Guest client did not reject mandatory signing before share access")
+        print("PASS guest explicitly rejects mandatory signing", flush=True)
+        return
+    conflict = call(*guest, "--credentials-stdin", "list")
+    if conflict.returncode != 2 or conflict.stdout:
+        raise RuntimeError("Guest CLI accepted credentials option")
+    remote = call("--host", "8.8.8.8", "--port", "445", "--trust-endpoint", "--guest", "shares")
+    if remote.returncode != 2 or remote.stdout:
+        raise RuntimeError("Guest CLI accepted public endpoint")
+    shares = call(*root, "--guest", "shares")
+    if shares.returncode != 0:
+        raise RuntimeError("Guest share enumeration failed: " + shares.stderr.decode(errors="replace"))
+    if b"unclassified" not in shares.stderr or b"Username:" in shares.stderr:
+        raise RuntimeError("Pinned Samba anonymous session classification or prompt mismatch")
+    names = [json.loads(line)["name"] for line in shares.stdout.splitlines()]
+    if "public-photos" not in names or "hidden-public$" in names or "IPC$" in names:
+        raise RuntimeError("Guest share enumeration did not match visibility rules")
+    listed = call(*guest, "list", "--", "nested")
+    if listed.returncode != 0 or [json.loads(line) for line in listed.stdout.splitlines()] != [
+            {"name": "sample.txt", "isDirectory": False, "size": len(PAYLOAD)}]:
+        raise RuntimeError("Guest list failed: " + listed.stderr.decode(errors="replace"))
+    stat = call(*guest, "stat", "--", "nested", "sample.txt")
+    if stat.returncode != 0 or json.loads(stat.stdout) != {"size": len(PAYLOAD)}:
+        raise RuntimeError("Guest stat failed")
+    read = call(*guest, "read", "--", "nested", "sample.txt")
+    if read.returncode != 0 or read.stdout != PAYLOAD:
+        raise RuntimeError("Guest read failed")
+    sliced = call(*guest, "--offset", "2", "--length", "7", "read", "--", "nested", "sample.txt")
+    if sliced.returncode != 0 or sliced.stdout != PAYLOAD[2:9]:
+        raise RuntimeError("Guest byte-range read failed")
+    denied = call(*root, "--guest", "--share", "fixtures", "list")
+    if denied.returncode != 1 or denied.stdout:
+        raise RuntimeError("Guest client entered an authenticated-only share")
+    # Reference client confirms even the disposable server enforces read-only access.
+    reference = ("exec", container, "smbclient", "//127.0.0.1/public-photos", "-U", "%", "-N",
+                 "--use-kerberos=off", "--option", "client min protocol=SMB2_10",
+                 "--option", "client max protocol=SMB2_10")
+    docker(*reference, "-c", "cd nested; get sample.txt /tmp/usmb-guest-result")
+    if docker("exec", container, "cat", "/tmp/usmb-guest-result").stdout != PAYLOAD:
+        raise RuntimeError("Anonymous reference client's bytes differ")
+    rejected_write = docker(*reference, "-c", "put /tmp/usmb-guest-result denied-guest-write.txt", check=False)
+    if not any(status in rejected_write.stdout + rejected_write.stderr for status in (
+            b"NT_STATUS_ACCESS_DENIED", b"NT_STATUS_MEDIA_WRITE_PROTECTED")):
+        raise RuntimeError("Anonymous reference client's write was not denied")
+    docker("exec", container, "test", "!", "-e", "/usmb/share/denied-guest-write.txt")
+    print("PASS anonymous reference fixture write denied and target absent", flush=True)
+    # On same guest-enabled server, legitimate signed access remains signed,
+    # and a nonexistent user mapped to guest must not be accepted by signed API.
+    authenticated = call(*root, "--share", "fixtures", "--credentials-stdin", "stat",
+                         "--", "nested", "sample.txt", credentials=b"fixture\nWORKGROUP\n" + password)
+    if authenticated.returncode != 0 or authenticated.stderr or json.loads(authenticated.stdout) != {"size": len(PAYLOAD)}:
+        raise RuntimeError("Signed route did not work unchanged on optional-signing guest-enabled server")
+    mapped = call(*root, "--share", "public-photos", "--credentials-stdin", "list",
+                  credentials=b"nonexistent-test-user\nWORKGROUP\nwrong-test-secret\n")
+    if mapped.returncode != 1 or mapped.stdout:
+        raise RuntimeError("Signed route accepted a guest downgrade")
+    print("PASS guest CLI explicit opt-in/private endpoint, share filtering, list/stat/full/range read, denied private share; signed regression and downgrade rejection", flush=True)
+
+
+def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=False, swift_auth311=False, swift_cli=False, swift_guest=False, guest_required=False):
     token = secrets.token_hex(8)
     name = f"usmb-samba-{token}"
     password = secrets.token_hex(24).encode() + b"\n"
@@ -308,7 +399,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         container = created.stdout.decode().strip()
         if not re.fullmatch(r"[a-f0-9]{64}", container):
             raise RuntimeError("Docker did not return a valid container ID")
-        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth or swift_cli, enumeration_fixture=swift_cli))
+        docker("cp", "-", f"{container}:/", data=bundle(dialect, protection, password, paged_fixture=swift_auth or swift_auth311, media_fixture=swift_auth or swift_cli, enumeration_fixture=swift_cli, guest_fixture=swift_guest and not guest_required))
         docker("start", container)
         verify(container, dialect, protection, password, port, timeout)
         version = docker("exec", container, "smbd", "--version").stdout.decode().strip()
@@ -342,6 +433,8 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
                                cwd=Path(__file__).resolve().parents[3], env=env, check=True, timeout=180)
         if swift_cli:
             verify_cli(port, password)
+        if swift_guest:
+            verify_guest_cli(container, port, password, signing_required=guest_required)
         if hold:
             print(f"Endpoint 127.0.0.1:{port}; share fixtures; user WORKGROUP\\\\fixture.")
             print(f"Retrieve the disposable password locally: docker exec {name} cat /usmb/password")
@@ -370,6 +463,7 @@ def main():
     parser.add_argument("--swift-auth", action="store_true", help="Run the Swift signed-session interoperability test")
     parser.add_argument("--swift-auth311", action="store_true", help="Run the opt-in encrypted SMB3.1.1 session fixture")
     parser.add_argument("--swift-cli", action="store_true", help="Run the macOS usmb read-only CLI fixture")
+    parser.add_argument("--swift-guest", action="store_true", help="Run guest CLI against isolated optional-signing and mandatory-signing SMB2_10 fixtures")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be a high port (1024–65535)")
@@ -386,6 +480,8 @@ def main():
                            or args.no_publish or args.hold or args.print_config
                            or (args.dialect, args.protection) != ("SMB2_10", "sign")):
         parser.error("--swift-cli requires a single loopback-published SMB2_10 signing case")
+    if args.swift_guest and (args.swift_probe or args.swift_auth or args.swift_auth311 or args.swift_cli or args.matrix or args.no_publish or args.hold or args.print_config or (args.dialect, args.protection) != ("SMB2_10", "sign")):
+        parser.error("--swift-guest requires one loopback-published SMB2_10 case")
     if args.hold and (args.no_publish or args.matrix or args.print_config):
         parser.error("--hold requires one published case")
     if args.matrix and args.print_config:
@@ -398,7 +494,9 @@ def main():
     try:
         print(f"Docker Engine {local_docker()}; image {IMAGE}", flush=True)
         for dialect, protection in CASES if args.matrix else [(args.dialect, args.protection)]:
-            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold, args.swift_probe, args.swift_auth, args.swift_auth311, args.swift_cli)
+            run(dialect, protection, None if args.no_publish else args.port, args.timeout, args.hold, args.swift_probe, args.swift_auth, args.swift_auth311, args.swift_cli, args.swift_guest)
+            if args.swift_guest:
+                run(dialect, protection, args.port, args.timeout, False, swift_guest=True, guest_required=True)
     except (OSError, RuntimeError, subprocess.SubprocessError, EOFError) as err:
         if isinstance(err, subprocess.SubprocessError):
             print("A Docker/Samba operation failed (credential-bearing command diagnostics suppressed).", flush=True)

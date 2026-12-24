@@ -9,7 +9,8 @@ public enum SMB21ReadOnlyError: Error, Equatable, Sendable {
     case busy, closed, directoryAlreadyOpen, inactiveDirectory
 }
 
-/// One SMB 2.1 direct disk share, with signing required for every operation.
+/// One SMB 2.1 direct disk share. The ordinary authenticated route always requires signing.
+/// Only the explicitly separate guest route uses unauthenticated unsigned SMB.
 /// There is no discovery, alternate protocol, credential storage, or write API.
 public actor SMB21ReadOnlyClient {
     public enum EndpointTrust: Sendable {
@@ -33,6 +34,46 @@ public actor SMB21ReadOnlyClient {
             } catch { throw SMB21ReadOnlyError.invalidEndpoint }
             self.host = host; self.port = port; self.share = share
         }
+    }
+
+    /// This opt-in is deliberately separate from EndpointTrust. Guest mode
+    /// cannot verify server identity or protect traffic from modifications.
+    public enum GuestTrust: Sendable {
+        case callerAcceptsUnsignedUnauthenticatedLocalEndpoint
+    }
+
+    public struct GuestEndpoint: Sendable {
+        public let host: String
+        public let port: UInt16
+        public let share: String
+        fileprivate let internalEndpoint: ExplicitNTLMEndpoint
+
+        public init(host: String, port: UInt16 = 445, share: String, trust: GuestTrust) throws {
+            guard GuestIPv4.isAllowed(host) else { throw SMB21GuestError.invalidLocalIPv4 }
+            do {
+                internalEndpoint = try ExplicitNTLMEndpoint(host: host, port: port, share: share,
+                                                            trust: .callerTrustsThisEndpoint)
+            } catch { throw SMB21ReadOnlyError.invalidEndpoint }
+            self.host = host; self.port = port; self.share = share
+        }
+    }
+
+    public struct GuestShareListing: Sendable, Equatable {
+        public let access: SMB21SessionAccess
+        public let shares: [SMBListedShare]
+    }
+
+    /// List visible disk shares using a fresh unsigned, credential-free IPC$
+    /// connection. A server may deny enumeration even if it permits a share.
+    public static func guestShares(host: String, port: UInt16 = 445,
+                                   trust: GuestTrust) async throws -> GuestShareListing {
+        let endpoint = try GuestEndpoint(host: host, port: port, share: "IPC$", trust: trust)
+        let session = try await SMB21SignedSession.connectGuest(to: endpoint.internalEndpoint)
+        do {
+            let shares = try await session.enumerateShares(endpoint.internalEndpoint.path)
+            try await session.logoff()
+            return GuestShareListing(access: session.access, shares: shares)
+        } catch { await session.close(); throw error }
     }
 
     /// A one-connection credential passed by the caller. No Codable support,
@@ -97,11 +138,13 @@ public actor SMB21ReadOnlyClient {
     private let tree: SMB21SignedSession.DiskTree
     private var state = State.idle
     private var directory: Directory?
+    public nonisolated let access: SMB21SessionAccess
     public nonisolated let maximumReadBytes: Int
     public nonisolated let maximumDirectoryPageBytes: Int
 
     init(session: SMB21SignedSession, tree: SMB21SignedSession.DiskTree) {
         self.session = session; self.tree = tree
+        access = session.access
         maximumReadBytes = min(Int(session.negotiation.maxReadSize), SMB2BoundedRead.maximumChunk)
         maximumDirectoryPageBytes = min(Int(session.negotiation.maxTransactionSize), SMB2QueryDirectory.bufferSize)
     }
@@ -112,6 +155,22 @@ public actor SMB21ReadOnlyClient {
         try Task.checkCancellation()
         let session = try await SMB21SignedSession.connectExplicitNTLM(to: endpoint.internalEndpoint,
                                                                       credentials: credentials.value)
+        do {
+            let tree = try await session.connectDisk(endpoint.internalEndpoint.path)
+            try Task.checkCancellation()
+            return SMB21ReadOnlyClient(session: session, tree: tree)
+        } catch {
+            await session.close()
+            throw error
+        }
+    }
+
+    /// Credential-free SMB 2.1, only on a separately trusted local IPv4
+    /// endpoint. Guest or null sessions are expressly unsigned and not encrypted.
+    /// No fallback from authenticated access and no server policy changes.
+    public static func connectGuest(to endpoint: GuestEndpoint) async throws -> SMB21ReadOnlyClient {
+        try Task.checkCancellation()
+        let session = try await SMB21SignedSession.connectGuest(to: endpoint.internalEndpoint)
         do {
             let tree = try await session.connectDisk(endpoint.internalEndpoint.path)
             try Task.checkCancellation()
@@ -200,7 +259,7 @@ public actor SMB21ReadOnlyClient {
         return result
     }
 
-    /// Gracefully closes any open directory, then sends signed disconnect
+    /// Gracefully closes any open directory, then sends protected (signed in authenticated mode) disconnect
     /// and logoff. Use `close()` to abort an in-flight operation immediately.
     public func disconnect() async throws {
         if state == .closed { return }

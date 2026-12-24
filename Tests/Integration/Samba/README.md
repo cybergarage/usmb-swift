@@ -80,3 +80,17 @@ python3 harness.py --dialect SMB2_10 --protection sign --swift-cli
 ```
 
 The signed loopback-only test covers help and missing trust, no-echo credential prompts in a controlling pseudo-terminal, credential stdin without secrets in argv/environment, Japanese NDJSON listing, file size and exact binary full/range output, and wrong-password failure. The disposable fixture password is never printed.
+
+### Explicit guest CLI regression (macOS)
+
+```sh
+python3 Tests/Integration/Samba/harness.py --dialect SMB2_10 --protection sign --swift-guest --port 11445
+```
+
+Uses two disposable, loopback-only Samba fixtures: optional signing with a
+guest-only synthetic share (the authenticated-only fixture remains protected),
+then a normal mandatory-signing server. Verifies guest visible-share
+enumeration, hidden-share exclusion, list/stat/exact full and bounded range
+reads, private-share rejection, signed route continuity, guest downgrade
+rejection and early refusal when signing is required. No host Samba, NAS,
+Windows machine, OS security setting, or production credentials are changed.

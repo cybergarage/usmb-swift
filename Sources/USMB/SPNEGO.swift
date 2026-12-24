@@ -96,6 +96,27 @@ enum SPNEGO {
         return mic
     }
 
+    // No credentials, signing key, or MIC for this explicitly unsigned context.
+    static func anonymousResponse(mechanismToken: Data) throws -> Data {
+        try checkMechanismToken(mechanismToken)
+        return tlv(0xa1, tlv(0x30, tlv(0xa2, tlv(0x04, mechanismToken))))
+    }
+
+    static func requireAnonymousComplete(_ token: Data) throws {
+        // Some implementations end GSS negotiation without a final token.
+        // SMB's exact non-authenticated session flag is still mandatory.
+        guard !token.isEmpty else { return }
+        var seq = try responseSequence(token)
+        let state = try unwrap(0x0a, in: seq.read(0xa0))
+        guard state == Data([0]) else { throw SPNEGOError.rejected }
+        if seq.nextTag == 0xa1 {
+            guard try unwrap(0x06, in: seq.read(0xa1)) == ntlmOID else {
+                throw SPNEGOError.unsupportedMechanism
+            }
+        }
+        try seq.end() // No unverified tokens or MIC.
+    }
+
     private static func checkMechanismToken(_ value: Data) throws {
         guard !value.isEmpty, value.count <= maxToken else { throw SPNEGOError.malformedToken }
     }

@@ -32,7 +32,8 @@ public actor SMB2NetworkTransport: SMB2Transport {
     }
 
     /// Only internal named-pipe operations may consume a correlated interim
-    /// notification. No RPC data is accepted until the signed final reply.
+    /// notification. No RPC data is accepted until the final reply passes
+    /// the selected session protection and correlation checks.
     func exchangePipe(_ request: Data) async throws -> SMBPipeReply {
         try await exchangeFrame(request, permitPipePending: true)
     }

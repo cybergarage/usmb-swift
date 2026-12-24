@@ -46,3 +46,7 @@ The separate, internal SMB 3.1.1 protection code has synthetic known-answer fixt
 ## References and roadmap
 
 Microsoft [MS-SMB2 §2.1 Direct TCP](https://learn.microsoft.com/openspecs/windows_protocols/ms-smb2/1dfacde4-b5c7-4494-8a14-a09d3ab4cc83), [§2.2.1.2 Synchronous header](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/fb188936-5050-48d3-b350-dc43059638a4), [§2.2.3 NEGOTIATE request](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/e14db7ff-763a-4263-8b10-0c3944f52fc5), and [§2.2.4 NEGOTIATE response](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-smb2/63abf97c-0d09-47e2-88d6-6bfa552949a5). See [roadmap #1](https://github.com/cybergarage/usmb-swift/issues/1).
+
+## Explicit credential-free guest access
+
+The public signed-provider contract and authenticated NTLMv2 path are unchanged. The separately opted-in [guest route](guest-access.md) performs fresh SMB 2.1 negotiation without mandatory signing, rejects servers requiring signing before sending SESSION_SETUP, and uses the anonymous response special case from MS-NLMP 3.3.2. Unsigned final response structure is required; explicit guest/null flags are distinguished, and zero (the optional null flag may be omitted) is classified separately as unverified/unclassified. It does not export a signing key, verify identity, encrypt or promise integrity. No fallback from authenticated access is attempted. Read-only wire codecs share the same bounds and request correlation, but the unsigned route cannot provide cryptographic verification.

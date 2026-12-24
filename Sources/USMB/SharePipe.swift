@@ -4,7 +4,7 @@ import Foundation
 
 /// A single interim STATUS_PENDING may be unsigned (MS-SMB2 3.3.4.2).
 /// Treat it solely as sequencing metadata; no application bytes or credits
-/// are consumed until a matching signed final response is verified.
+/// are consumed until a matching final response is validated in the chosen mode.
 struct SMBPipeReply: Sendable {
     struct Pending: Sendable {
         let asyncID: UInt64
@@ -46,14 +46,14 @@ struct SMBPipeReply: Sendable {
         return Pending(asyncID: id, credits: min(h.credits, 1))
     }
 
-    func verified(exchange: SMB2ReadExchange, command: SMB2Command, key: SMB21SigningKey) throws -> (SMB2Header, UInt16) {
+    func verified(exchange: SMB2ReadExchange, command: SMB2Command, key: any SMB21WireProtection) throws -> (SMB2Header, UInt16) {
         if let pending {
             let h = try SMB2Header(decoding: packet)
             guard h.command == command, h.messageID == exchange.messageID,
                   h.sessionID == exchange.sessionID, h.nextCommand == 0,
                   WireReader(packet).le(32, as: UInt64.self) == pending.asyncID,
                   h.status != .pending, h.credits == 0 else { throw USMBError.correlationMismatch }
-            guard h.flags == 11 else { throw USMBError.invalidSignature }
+            guard h.flags == (key.responseFlags | 2) else { throw USMBError.invalidSignature }
             try key.verify(packet)
             return (h, pending.credits)
         }
@@ -62,11 +62,11 @@ struct SMBPipeReply: Sendable {
     }
 }
 
-/// Only the fixed srvsvc pipe on the authenticated IPC$ tree. The requested
+/// Only the fixed srvsvc pipe on the session's restricted IPC$ tree. The requested
 /// FILE_WRITE_DATA permission is for the named-pipe RPC transport, never disk.
 struct SMBSharePipeOpen {
     let exchange: SMB2ReadExchange
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         var w = exchange.request(.create)
         var name = WireWriter()
         for code in "srvsvc".utf16 { name.put(code) }
@@ -78,7 +78,7 @@ struct SMBSharePipeOpen {
         w.data.append(name.data)
         return try key.sign(w.data)
     }
-    func decode(_ packet: Data, using key: SMB21SigningKey) throws -> (SMB2ReadFileID, UInt16) {
+    func decode(_ packet: Data, using key: any SMB21WireProtection) throws -> (SMB2ReadFileID, UInt16) {
         let header = try exchange.verified(packet, command: .create, key: key)
         guard header.status == .success else { throw USMBError.serverStatus(header.status) }
         let r = WireReader(packet)
@@ -101,7 +101,7 @@ struct SMBSharePipeExchange {
     let pipe: SMB2ReadFileID
     let maximum: Int
     let payload: Data
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         guard pipe.valid, (128...65_536).contains(maximum), (16...4280).contains(payload.count)
         else { throw SMBShareEnumerationError.limitExceeded }
         var w = exchange.request(.ioctl)
@@ -111,7 +111,7 @@ struct SMBSharePipeExchange {
         w.put(UInt32(1)); w.put(UInt32(0)); w.data.append(payload)
         return try key.sign(w.data)
     }
-    func decode(_ reply: SMBPipeReply, using key: SMB21SigningKey) throws -> (Data, UInt16) {
+    func decode(_ reply: SMBPipeReply, using key: any SMB21WireProtection) throws -> (Data, UInt16) {
         let (header, credits) = try reply.verified(exchange: exchange, command: .ioctl, key: key)
         let packet = reply.packet
         guard header.status == .success || header.status.rawValue == 0x8000_0005
@@ -128,8 +128,8 @@ struct SMBSharePipeExchange {
 }
 
 /// A continuation reads only the pipe tied to the current IPC$ operation.
-/// STATUS_BUFFER_OVERFLOW is a valid signed partial read, not success on its own.
-func decodeSMBPipeRead(_ reply: SMBPipeReply, request: SMB2BoundedRead, key: SMB21SigningKey) throws -> (Data, UInt16) {
+/// STATUS_BUFFER_OVERFLOW is a valid partial read, not success on its own.
+func decodeSMBPipeRead(_ reply: SMBPipeReply, request: SMB2BoundedRead, key: any SMB21WireProtection) throws -> (Data, UInt16) {
     let (h, credits) = try reply.verified(exchange: request.exchange, command: .read, key: key)
     guard h.status == .success || h.status.rawValue == 0x8000_0005 else { throw USMBError.serverStatus(h.status) }
     let r = WireReader(reply.packet)

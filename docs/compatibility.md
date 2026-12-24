@@ -9,7 +9,8 @@
 | Authenticated visible disk-share enumeration | Yes, signed SMB 2.1; see [share enumeration](share-enumeration.md) |
 | Optional Windows computer-name metadata | Yes, bounded WS-Transfer; see [metadata constraints](ws-discovery-metadata.md) |
 | Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; verified on macOS and physical iPhone against Windows 10/11 and QNAP; see discovery matrix below |
-| SMB 1 / SMB 2.0.2 / NTLMv1 / guest / unsigned fallback | Not supported |
+| Explicit guest/anonymous SMB 2.1 (unsigned) | Opt-in local IPv4 only; servers must permit credential-free access and not require signing; see [guest access](guest-access.md) |
+| SMB 1 / SMB 2.0.2 / NTLMv1 / unsigned fallback | Not supported |
 | SMB 3.0 / 3.0.2 / 3.1.1 authenticated public API | Not supported |
 | SMB 3.1.1 encryption and protection | Internal experiments and isolated fixtures only |
 | Write, delete, rename, or filesystem mount | Not supported |
@@ -46,6 +47,10 @@ These tests verify discovery only, not authentication, SMB access, or identity o
 ## 1.2.0 physical-server regression and share enumeration
 
 On December 24, 2026, a macOS client built from the combined 1.2.0 changes verified Windows 10 and Windows 11 using disposable read-only test accounts. Both hosts returned their computer name with WS-Discovery metadata and each authenticated share list included the synthetic disk share while excluding hidden shares. Directory listing, file metadata (30 bytes), and exact file content all passed on each host. The tests exercised signed SMB 2.1; the new authenticated share enumeration API has not been verified from a physical iPhone or against a physical QNAP server. The independent Samba 4.25.3 fixture verified paginated enumeration of 81 visible disk shares, excluding hidden/IPC entries.
+
+## 1.2.1 guest access (isolated testing)
+
+The isolated Samba 4.25.3 SMB 2.1 fixture accepted a credential-free anonymous request without setting the guest/null session flags; uSMB reported this session as unsigned and unclassified, not authenticated. Visible disk-share enumeration, listing, metadata, exact file and range reads passed. The protected share refused anonymous access; a reference client attempting to write to the public read-only fixture was denied and the target remained absent. Authenticated signed access still succeeded and a credential-bearing request mapped to guest was rejected. A separate mandatory-signing fixture refused the guest path. This is container-only evidence: physical NAS, Windows guest access and iPhone guest access remain unverified.
 
 ## Automated checks
 
