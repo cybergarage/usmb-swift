@@ -6,7 +6,7 @@
 | --- | --- |
 | SMB 2.1, NTLMv2, mandatory signing | Yes, direct disk share on an explicitly trusted endpoint |
 | Directory listing, pagination, metadata, bounded range reads | Yes |
-| Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; QNAP dual-discovery verified on macOS, Windows and iOS physical-device browsing not yet verified |
+| Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; verified on macOS and physical iPhone against Windows 10/11 and QNAP; see discovery matrix below |
 | SMB 1 / SMB 2.0.2 / NTLMv1 / guest / unsigned fallback | Not supported |
 | SMB 3.0 / 3.0.2 / 3.1.1 authenticated public API | Not supported |
 | SMB 3.1.1 encryption and protection | Internal experiments and isolated fixtures only |
@@ -15,14 +15,31 @@
 
 ## Physical-server compatibility
 
-Confirmed using the macOS `usmb` client on December 24, 2026, following standard SMB 2.1 negotiation and signed authentication. Synthetic text fixtures were used for read verification; no credentials, LAN addresses or personal data are included.
+Physical tests used the macOS `usmb` client on December 24, 2026, following standard SMB 2.1 negotiation and signed authentication where successful. Synthetic text fixtures were used for read verification; no credentials, LAN addresses or personal data are included.
 
-| Server | SMB 2.1 negotiate | Signing advertised | Authenticated listing | File contents |
+| Server | Client revision | SMB 2.1 negotiate | Authenticated listing | File contents |
 | --- | --- | --- | --- | --- |
-| Ubuntu 26.04.1 LTS / Samba 4.23.6 | Pass | Required | Pass | Expected synthetic text |
-| QNAP TS-231P3 | Pass | Enabled | Pass | Expected synthetic text in a subdirectory |
+| Ubuntu 26.04.1 LTS / Samba 4.23.6 | v1.0.0 | Pass | Pass | Expected synthetic text |
+| QNAP NAS | v1.0.0 | Pass | Pass | Expected synthetic text in a subdirectory |
+| Windows 10 Pro (22H2, build 19045) | v1.1.0 interoperability fix | Pass | Pass | Exact 42-byte synthetic fixture |
+| Windows 11 Pro (25H2, build 26200) | v1.1.0 interoperability fix | Pass | Authentication failed | Not reached ([#34](https://github.com/cybergarage/usmb-swift/issues/34)) |
 
-These are reports of successful operations using the existing macOS CLI on these exact devices, not certification or a claim of compatibility with every configuration. QNAP firmware version was not recorded. The signed client requires signing even if the server advertises it as optional. This does not establish encrypted SMB 3, Windows Server interoperability, physical iPhone operation or sustained media streaming.
+These are device-specific observations, not certification or a claim of universal compatibility. Windows 10 used a diagnostic build with the same wire changes as the release fix. Windows 11 returned `STATUS_LOGON_FAILURE`; the native macOS SMB client also failed authentication and Windows-to-Windows access succeeded. The cause remains unresolved. An isolated Samba 4.25.3 test with the updated client passed signed authentication, directory paging and exact file reads, including wrong-password and denied-access rejection. QNAP firmware version was not recorded. The signed client requires signing even if the server advertises it as optional. This does not establish encrypted SMB 3, Windows Server interoperability, authenticated SMB file access from a physical iPhone or sustained media streaming.
+
+## Physical-device discovery
+
+On December 24, 2026, the same discovery implementation was verified on a Mac mini and a physical iPhone 13 mini with a signed development app using the multicast entitlement and local network access. Both clients used a five-second search on the same trusted LAN.
+
+| Endpoint | macOS WS-Discovery | iPhone WS-Discovery | Combined Bonjour + WS-Discovery |
+| --- | --- | --- | --- |
+| Windows 10 Pro (22H2, build 19045) | Pass | Pass | One candidate via WS-Discovery |
+| Windows 11 Pro (25H2, build 26200) | Pass | Pass | One candidate via WS-Discovery |
+| QNAP NAS | Pass | Pass | One merged candidate with both sources |
+| Samba (Ubuntu) and a Mac | Not advertised via WSD in this test | Not advertised via WSD in this test | Bonjour candidates on both clients |
+
+Windows hosts were discoverable after the trusted LAN was configured as Private and the Function Discovery Provider Host and Function Discovery Resource Publication services were started. Neither host responded before those prerequisites were met. The two clients each returned five candidates in combined searches, including the QNAP once.
+
+These tests verify discovery only, not authentication, SMB access, or identity of a discovered endpoint. Authenticated Windows results are reported separately above; physical iPhone file access has not been verified. The IPv4-only WS-Discovery scope and iOS permission requirements remain unchanged.
 
 ## Automated checks
 
