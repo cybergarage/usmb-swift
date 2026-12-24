@@ -2,7 +2,7 @@
 
 All notable releases will be recorded here.
 
-## 1.0.0 — initial read-only client (pending publication)
+## 1.0.0 — initial read-only client
 
 - Apple-native SwiftPM library for iOS and macOS, with no third-party runtime dependencies.
 - Signed SMB 2.1/NTLMv2 read-only disk share access: directory pagination, file metadata and bounded file reads.
