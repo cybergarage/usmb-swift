@@ -16,10 +16,10 @@ https://github.com/cybergarage/usmb-swift.git
 
 For a Swift package, add a dependency on the Git repository. Select a published semantic-version tag once available. Before the first tagged release, an explicit revision or branch may be used for evaluation. Link the product `USMB` from package identity `usmb-swift`. See [SwiftPM publishing](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
 
-For the discovery API introduced in 1.1.0, use the following minimum version:
+For computer-name enrichment and authenticated share enumeration introduced in 1.2.0, use the following minimum version:
 
 ```swift
-.package(url: "https://github.com/cybergarage/usmb-swift.git", from: "1.1.0")
+.package(url: "https://github.com/cybergarage/usmb-swift.git", from: "1.2.0")
 ```
 
 The corresponding target dependency is `.product(name: "USMB", package: "usmb-swift")`. [Swift Package Index](https://swiftpackageindex.com/) is a package discovery and compatibility index; availability there depends on submission and indexing, not merely Git tagging.

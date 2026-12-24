@@ -2,6 +2,13 @@
 
 All notable releases will be recorded here.
 
+## 1.2.0 — computer names and share discovery
+
+- Optional Windows computer-name enrichment via bounded, same-sender WS-Transfer metadata; Bonjour names remain preferred and IP addresses remain available when metadata is absent.
+- Authenticated, signed SMB 2.1 visible disk-share enumeration through `SMB21ReadOnlyClient.shares` and the macOS `usmb shares` command. Hidden, administrative, printer and IPC shares are excluded.
+- Verified Windows 10 and Windows 11 computer names and signed share/directory listing, file metadata and exact synthetic-file reads on macOS. Isolated Samba share enumeration and pagination passed.
+- No new runtime dependencies; existing read-only APIs and tags remain unchanged. The new features do not establish endpoint identity or SMB 3 encryption.
+
 ## 1.1.0 — server discovery
 
 - Public opt-in `SMBDiscovery` API for Bonjour and IPv4 WS-Discovery Computer candidates on iOS/macOS.

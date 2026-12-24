@@ -6,6 +6,8 @@
 | --- | --- |
 | SMB 2.1, NTLMv2, mandatory signing | Yes, direct disk share on an explicitly trusted endpoint |
 | Directory listing, pagination, metadata, bounded range reads | Yes |
+| Authenticated visible disk-share enumeration | Yes, signed SMB 2.1; see [share enumeration](share-enumeration.md) |
+| Optional Windows computer-name metadata | Yes, bounded WS-Transfer; see [metadata constraints](ws-discovery-metadata.md) |
 | Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; verified on macOS and physical iPhone against Windows 10/11 and QNAP; see discovery matrix below |
 | SMB 1 / SMB 2.0.2 / NTLMv1 / guest / unsigned fallback | Not supported |
 | SMB 3.0 / 3.0.2 / 3.1.1 authenticated public API | Not supported |
@@ -40,6 +42,10 @@ On December 24, 2026, the same discovery implementation was verified on a Mac mi
 Windows hosts were discoverable after the trusted LAN was configured as Private and the Function Discovery Provider Host and Function Discovery Resource Publication services were started. Neither host responded before those prerequisites were met. The two clients each returned five candidates in combined searches, including the QNAP once.
 
 These tests verify discovery only, not authentication, SMB access, or identity of a discovered endpoint. Authenticated Windows results are reported separately above; physical iPhone file access has not been verified. The IPv4-only WS-Discovery scope and iOS permission requirements remain unchanged.
+
+## 1.2.0 physical-server regression and share enumeration
+
+On December 24, 2026, a macOS client built from the combined 1.2.0 changes verified Windows 10 and Windows 11 using disposable read-only test accounts. Both hosts returned their computer name with WS-Discovery metadata and each authenticated share list included the synthetic disk share while excluding hidden shares. Directory listing, file metadata (30 bytes), and exact file content all passed on each host. The tests exercised signed SMB 2.1; the new authenticated share enumeration API has not been verified from a physical iPhone or against a physical QNAP server. The independent Samba 4.25.3 fixture verified paginated enumeration of 81 visible disk shares, excluding hidden/IPC entries.
 
 ## Automated checks
 

@@ -13,11 +13,11 @@ A lightweight, Apple-native SMB client for Swift. uSMB (micro SMB) is designed f
 ## Features
 
 - Signed SMB 2.1 sessions with NTLMv2 authentication to an explicitly trusted endpoint.
-- Read-only directory enumeration, pagination, file metadata and bounded range reads.
+- Authenticated visible disk-share enumeration, read-only directory pagination, file metadata and bounded range reads.
 - Swift concurrency (async/await), explicit cancellation and fail-closed protocol handling.
-- `usmb`: macOS file listing, metadata and binary file reads.
+- `usmb`: macOS share listing, file listing, metadata and binary file reads.
 - `usmbsearch`: macOS parallel Bonjour and WS-Discovery browsing (Windows-compatible computer candidates, with optional computer-name metadata).
-- Verified signed SMB access and file reads on Ubuntu Samba, QNAP NAS, Windows 10, and Windows 11.
+- Verified signed SMB access and file reads on Ubuntu Samba, QNAP NAS, Windows 10, and Windows 11; authenticated share enumeration on Windows 10/11 and isolated Samba.
 - Verified WS-Discovery on macOS and physical iPhone against Windows 10, Windows 11, and QNAP NAS, with combined Bonjour discovery and deduplication.
 
 SMB 3.1.1 support is experimental and internal; the public authenticated client supports SMB 2.1 only. SMB signing is not encryption or independent server authentication. See [supported features](docs/compatibility.md) and [security](docs/security.md).
@@ -69,6 +69,7 @@ Select a server you independently trust. Credentials must be supplied by the cal
 
 ```sh
 swift run usmbsearch
+swift run usmb --host files.example.test --port 445 --trust-endpoint shares
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint list
 ```
 
@@ -85,6 +86,8 @@ The first stable release targets the signed SMB 2.1 read-only client and its doc
 | [Getting started](docs/getting-started.md) | Install and integrate in iOS/macOS |
 | [Client API](docs/api.md) | Directory and file operations, lifecycle, range reads |
 | [Commands](docs/commands.md) | usmb and usmbsearch |
+| [Share enumeration](docs/share-enumeration.md) | Authenticated visible disk-share listing |
+| [WS-Discovery metadata](docs/ws-discovery-metadata.md) | Optional Windows computer names and constraints |
 | [Architecture](docs/architecture.md) | Protocol layers and Apple framework dependencies |
 | [Protocol](docs/protocol.md) | SMB2/NTLM implementation, standards and SMB3 experiments |
 | [Security](docs/security.md) | Endpoint trust, signing, credentials, library licenses |
