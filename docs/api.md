@@ -78,7 +78,7 @@ The initial stable release defines the source-level public interface of the `USM
 
 Applications should prefer the read-only client unless they specifically need lower-level protocol functionality. Protocol internals, private types, and internal SMB 3.1.1 experiments are not public API. The package may add new compatible features; it does not promise encrypted SMB 3 interoperability in the 1.0 release.
 
-## Optional server discovery (iOS and macOS)
+## Optional server discovery (iOS and macOS, since 1.1.0)
 
 ```swift
 import USMB

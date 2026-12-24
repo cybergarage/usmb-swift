@@ -1,16 +1,20 @@
 # Release and distribution
 
-## Initial v1.0.0 release
+## Release policy
 
-The release is intentionally scoped to the documented signed SMB 2.1 read-only library and macOS commands. SMB 3.1.1 work remains experimental and internal. No external runtime dependencies are introduced.
+The 1.x client is intentionally scoped to the documented signed SMB 2.1 read-only library and macOS commands. SMB 3.1.1 work remains experimental and internal. No external runtime dependencies are introduced.
 
 Before publishing:
 
 1. Review the [API compatibility policy](api.md#versioning-and-compatibility), [security](security.md), and [tested server matrix](compatibility.md).
 2. Require successful Swift test, simulator build and CI at the exact merged main commit; confirm package metadata and zero external package dependencies with `swift package dump-package`.
 3. Confirm the changelog and release-notes match the tested code, platform requirements, and limitations. Verify the intended tag does not already exist.
-4. With release authorization, publish GitHub release `v1.0.0` at the verified main commit and check the public tag and release. SwiftPM resolves Git version tags as semantic versions; the dependency specification uses the numeric version `1.0.0`. See [SwiftPM publication](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
+4. With release authorization, publish the new semantic-version GitHub release at the verified main commit and check the public tag and release. SwiftPM resolves Git version tags as semantic versions; the dependency specification uses a numeric version such as `1.1.0`. See [SwiftPM publication](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
 5. From an independent consumer package or Xcode project resolve the version-tagged dependency; verify the library can be imported and built. Do not move a published tag to correct defects; use a new version.
+
+## 1.1.0 release notes
+
+This backward-compatible feature release introduces bounded Bonjour and IPv4 WS-Discovery Computer browsing. The existing signed SMB 2.1 read-only client behavior and `v1.0.0` tag are retained. QNAP dual discovery was verified on macOS; direct Windows and iOS physical-device WS-Discovery remain to be tested. The discovery API is not server identity or reachability verification. No third-party runtime dependency was added.
 
 ## Swift Package Index
 
