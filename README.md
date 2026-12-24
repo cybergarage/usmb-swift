@@ -16,7 +16,7 @@ A lightweight, Apple-native SMB client for Swift. uSMB (micro SMB) is designed f
 - Read-only directory enumeration, pagination, file metadata and bounded range reads.
 - Swift concurrency (async/await), explicit cancellation and fail-closed protocol handling.
 - `usmb`: macOS file listing, metadata and binary file reads.
-- `usmbsearch`: macOS Bonjour discovery of advertised SMB services.
+- `usmbsearch`: macOS parallel Bonjour and WS-Discovery browsing (Windows-compatible computer candidates).
 - Verified client connectivity and actual file contents on Ubuntu Samba and QNAP TS-231P3.
 
 SMB 3.1.1 support is experimental and internal; the public authenticated client supports SMB 2.1 only. SMB signing is not encryption or independent server authentication. See [supported features](docs/compatibility.md) and [security](docs/security.md).
@@ -71,7 +71,7 @@ swift run usmbsearch
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint list
 ```
 
-`usmbsearch` is Bonjour discovery only; it does not authenticate. `usmb` prompts for credentials without echo. See the [command reference](docs/commands.md).
+`usmbsearch` browses Bonjour and IPv4 WS-Discovery; it does not authenticate. `usmb` prompts for credentials without echo. See the [command reference](docs/commands.md).
 
 ## API stability
 

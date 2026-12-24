@@ -6,7 +6,7 @@
 | --- | --- |
 | SMB 2.1, NTLMv2, mandatory signing | Yes, direct disk share on an explicitly trusted endpoint |
 | Directory listing, pagination, metadata, bounded range reads | Yes |
-| macOS Bonjour advertisement discovery | Separate `usmbsearch` command |
+| Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; QNAP dual-discovery verified on macOS, Windows and iOS physical-device browsing not yet verified |
 | SMB 1 / SMB 2.0.2 / NTLMv1 / guest / unsigned fallback | Not supported |
 | SMB 3.0 / 3.0.2 / 3.1.1 authenticated public API | Not supported |
 | SMB 3.1.1 encryption and protection | Internal experiments and isolated fixtures only |

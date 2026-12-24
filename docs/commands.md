@@ -9,7 +9,15 @@ swift run usmbsearch
 swift run usmbsearch --timeout 10
 ```
 
-`usmbsearch` browses Bonjour service advertisements (`_smb._tcp.local.`) using Apple's Foundation API. The browse and concurrent service resolutions share one bounded window (default 5 seconds, allowed 1–30), with at most 256 active services. Each output JSON line gives the advertised fully qualified hostname, port and sorted service names; repeat advertisements with the same DNS hostname and port are combined. It does not authenticate, connect to the SMB server, enumerate shares or sweep IP addresses. The hostname/port are **advertised data, not proof of TCP reachability, identity, dialect, or SMB signing/encryption compatibility**. Unadvertised servers will not appear; an empty result does not establish the absence of SMB. Unresolved advertisements or a reached cap can cause incomplete results (stderr warning), and a Bonjour browsing failure exits nonzero. Independently verify any endpoint before using `usmb`.
+`usmbsearch` browses Bonjour (`_smb._tcp.local.`) and WS-Discovery concurrently using Apple Foundation and Darwin. Both share one monotonic time window (default 5 seconds, allowed 1–30). Select a single protocol for diagnosis:
+
+```sh
+swift run usmbsearch --protocol bonjour
+swift run usmbsearch --protocol ws-discovery --timeout 10
+```
+
+Each JSON line retains `host`, `port` and `names`; adds `addresses` (resolved IPv4 addresses) and `sources` (`bonjour`, `ws-discovery`). A WSD-only candidate has a numeric sender address, port 445 (the assumed direct SMB port), and an empty `names` array. A correlated Computer response is not proof that SMB is enabled. If a WSD response matches a resolved Bonjour IP and port, it is integrated into that endpoint. No name-based device identity inference, TCP connection, credentials, share enumeration, IP sweep or HTTP metadata retrieval occurs. WSD sends typed Computer Probes (April 2005 and OASIS 1.1 namespaces), up to three transmissions per selected IPv4 interface, with one-hop multicast, and accepts only correlated responses from the same subnet. Up to 16 interfaces, 256 Bonjour services, 256 WSD candidates, 1024 received WSD packets and 32 KiB per parsed datagram are allowed. IPv6 WSD, passive announcements and managed discovery proxies are outside this initial implementation. Failure or resource caps can produce incomplete results (stderr); all requested protocols failing exits nonzero. Empty results never establish that SMB is absent. Verify the exact endpoint before authenticating.
+
 
 ## usmb
 
@@ -23,3 +31,5 @@ swift run usmb --host files.example.test --port 445 --share photos --trust-endpo
 The commands ask for username, domain and password without echo. For noninteractive callers, `--credentials-stdin` reads exactly three newline-terminated UTF-8 input fields (username, domain, password; the domain may be empty). Deliver them from an approved secret source over a private pipe. There are no credential flags or environment variables, and the tool does not store credentials. `list` writes one JSON object per line, `stat` writes JSON, and `read` writes only binary file bytes to stdout. Redirected output can be partial on an error; keep it only if the process exits with status 0. SMB signing does not encrypt the file in transit. `--trust-endpoint` is not a certificate check.
 
 See [compatibility](compatibility.md) and [security](security.md) before authenticating.
+
+Discovery references: [Microsoft Probe](https://learn.microsoft.com/en-us/windows/win32/wsdapi/probe-message), [Microsoft publication service namespace](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-pbsd/f02386d8-6c3b-4d4c-9f3b-bc38385fe26c), [OASIS WS-Discovery 1.1](https://docs.oasis-open.org/ws-dd/discovery/1.1/os/wsdd-discovery-1.1-spec-os.html).

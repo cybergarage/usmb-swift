@@ -77,3 +77,17 @@ The initial stable release defines the source-level public interface of the `USM
 | Advanced injected authentication | `SMB2SessionSetupRequest`, `SMB2SessionSetupReply`, `SMB21SigningKey`, `SMB2AuthenticationProvider`, `SMB21SignedSession` |
 
 Applications should prefer the read-only client unless they specifically need lower-level protocol functionality. Protocol internals, private types, and internal SMB 3.1.1 experiments are not public API. The package may add new compatible features; it does not promise encrypted SMB 3 interoperability in the 1.0 release.
+
+## Optional server discovery (iOS and macOS)
+
+```swift
+import USMB
+
+let result = try await SMBDiscovery.search(timeout: 5)
+for endpoint in result.endpoints {
+    print(endpoint.host, endpoint.port, endpoint.sources)
+}
+// For Bonjour without WS-Discovery: protocols: [.bonjour]
+```
+
+Call from an explicit foreground browse action; cancellation throws `CancellationError`. The API returns partial success with separate `bonjour` and `wsDiscovery` statuses (`complete`, `partial`, `failed`, `disabled`). Complete means the bounded browse ended without a detected error, not a complete network inventory. WSD only identifies candidate computers; the advertised or assumed endpoint needs independent trust and compatibility checks before authentication. See [commands](commands.md) and [iOS privacy requirements](getting-started.md).

@@ -1,59 +1,41 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import USMB
 
 struct SearchOptions: Equatable {
     static let usage = """
-    Usage: usmbsearch [--timeout SECONDS]
+    Usage: usmbsearch [--timeout SECONDS] [--protocol all|bonjour|ws-discovery]
            usmbsearch --help
 
-    Browse local Bonjour SMB advertisements (_smb._tcp.local.) and resolve
-    their advertised hostnames and ports. Default timeout: 5 seconds (1-30).
-    Output: one JSON object per distinct hostname and port, with service names.
+    Browse local Bonjour SMB advertisements and IPv4 WS-Discovery computer
+    responses concurrently. Default timeout: 5 seconds (1-30), protocol: all.
+    Output: JSON lines with host, port, names, addresses and sources.
+    WS-Discovery is a candidate for TCP 445, not proof of SMB support.
     No SMB authentication, connection, share enumeration or port scanning.
     """
     let timeout: Int
+    let protocols: Set<SMBDiscoveryProtocol>
     enum Failure: Error { case arguments }
     init(_ arguments: [String]) throws {
-        if arguments.isEmpty {
-            timeout = 5
-        } else {
-            guard arguments.count == 2, arguments[0] == "--timeout",
-                  let seconds = Int(arguments[1]), (1...30).contains(seconds)
-            else { throw Failure.arguments }
-            timeout = seconds
-        }
-    }
-}
-
-struct Advertisement: Hashable {
-    let name: String
-    let host: String
-    let port: Int
-}
-
-struct DiscoveredEndpoint: Encodable, Equatable {
-    let host: String
-    let port: Int
-    let names: [String]
-
-    private struct Key: Hashable {
-        let host: String
-        let port: Int
-    }
-
-    static func combine(_ advertisements: [Advertisement]) -> [Self] {
-        var groups: [Key: Set<String>] = [:]
-        for item in advertisements {
-            // DNS hostnames compare case-insensitively. Keep the fully
-            // qualified domain (including its last dot) in output.
-            let bare = item.host.hasSuffix(".") ? String(item.host.dropLast()) : item.host
-            guard !bare.isEmpty, (1...65535).contains(item.port) else { continue }
-            let key = Key(host: bare.lowercased() + ".", port: item.port)
-            groups[key, default: []].insert(item.name)
-        }
-        return groups.map { key, names in Self(host: key.host, port: key.port, names: names.sorted()) }
-            .sorted { lhs, rhs in
-                lhs.host != rhs.host ? lhs.host < rhs.host : lhs.port < rhs.port
+        var timeout = 5
+        var protocols = Set(SMBDiscoveryProtocol.allCases)
+        var seen = Set<String>()
+        guard arguments.count.isMultiple(of: 2) else { throw Failure.arguments }
+        for index in stride(from: 0, to: arguments.count, by: 2) {
+            let key = arguments[index], value = arguments[index + 1]
+            guard seen.insert(key).inserted else { throw Failure.arguments }
+            switch key {
+            case "--timeout":
+                guard let seconds = Int(value), (1...30).contains(seconds) else { throw Failure.arguments }
+                timeout = seconds
+            case "--protocol":
+                if value == "all" { protocols = Set(SMBDiscoveryProtocol.allCases) }
+                else if let selected = SMBDiscoveryProtocol(rawValue: value) { protocols = [selected] }
+                else { throw Failure.arguments }
+            default: throw Failure.arguments
             }
+        }
+        self.timeout = timeout
+        self.protocols = protocols
     }
 }
