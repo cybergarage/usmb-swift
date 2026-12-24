@@ -2,7 +2,7 @@
 
 All notable releases will be recorded here.
 
-## 1.2.1 — explicit guest access (candidate)
+## 1.2.1 — explicit guest access
 
 - Add explicit credential-free SMB 2.1 local IPv4 guest/anonymous read-only access, including visible share enumeration when permitted, directory listing, metadata and bounded reads.
 - Preserve the default mandatory-signed authenticated route; no unsigned, anonymous or dialect fallback. Reject signing-required servers, unexpected session flags and non-local endpoints in guest mode.

@@ -48,7 +48,7 @@ These tests verify discovery only, not authentication, SMB access, or identity o
 
 On December 24, 2026, a macOS client built from the combined 1.2.0 changes verified Windows 10 and Windows 11 using disposable read-only test accounts. Both hosts returned their computer name with WS-Discovery metadata and each authenticated share list included the synthetic disk share while excluding hidden shares. Directory listing, file metadata (30 bytes), and exact file content all passed on each host. The tests exercised signed SMB 2.1; the new authenticated share enumeration API has not been verified from a physical iPhone or against a physical QNAP server. The independent Samba 4.25.3 fixture verified paginated enumeration of 81 visible disk shares, excluding hidden/IPC entries.
 
-## 1.2.1 guest-access candidate (isolated testing)
+## 1.2.1 guest access (isolated testing)
 
 The isolated Samba 4.25.3 SMB 2.1 fixture accepted a credential-free anonymous request without setting the guest/null session flags; uSMB reported this session as unsigned and unclassified, not authenticated. Visible disk-share enumeration, listing, metadata, exact file and range reads passed. The protected share refused anonymous access; a reference client attempting to write to the public read-only fixture was denied and the target remained absent. Authenticated signed access still succeeded and a credential-bearing request mapped to guest was rejected. A separate mandatory-signing fixture refused the guest path. This is container-only evidence: physical NAS, Windows guest access and iPhone guest access remain unverified.
 

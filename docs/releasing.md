@@ -12,9 +12,9 @@ Before publishing:
 4. With release authorization, publish the new semantic-version GitHub release at the verified main commit and check the public tag and release. SwiftPM resolves Git version tags as semantic versions; the dependency specification uses a numeric version such as `1.1.0`. See [SwiftPM publication](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
 5. From an independent consumer package or Xcode project resolve the version-tagged dependency; verify the library can be imported and built. Do not move a published tag to correct defects; use a new version.
 
-## 1.2.1 release candidate
+## 1.2.1 release notes
 
-Explicit credential-free guest/anonymous SMB 2.1 access for trusted local IPv4 literals. The authenticated API remains mandatory-signed; guest connections are unsigned, unencrypted and separately authorized. No automatic downgrade. See [guest access](guest-access.md) and the validation requirements above; do not publish until the exact merged commit passes regression and isolated Samba guest interoperability checks.
+Explicit credential-free guest/anonymous SMB 2.1 access for trusted local IPv4 literals. The authenticated API remains mandatory-signed; guest connections are unsigned, unencrypted and separately authorized. No automatic downgrade. See [guest access](guest-access.md) and [the isolated Samba interoperability results](compatibility.md#121-guest-access-isolated-testing). No physical guest NAS or iPhone compatibility claim is made.
 
 ## 1.2.0 release notes
 
