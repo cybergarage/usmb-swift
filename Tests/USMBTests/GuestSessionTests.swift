@@ -70,7 +70,7 @@ final class GuestSessionTests: XCTestCase {
     }
 
     func testTwoStepAnonymousTokenHasNoIdentityOrCredentialAndFlagsAreReported() async throws {
-        for (flags, access): (UInt16, SMB21SessionAccess) in [(1, .unsignedGuest), (2, .unsignedAnonymous)] {
+        for (flags, access): (UInt16, SMB21SessionAccess) in [(1, .unsignedGuest), (2, .unsignedAnonymous), (0, .unsignedUnclassified)] {
             let transport = GuestFixture([negotiate(), setup(1, flags: 0), setup(2, flags: flags),
                                           tree(.treeConnect, 3), tree(.treeDisconnect, 4), tree(.logoff, 5)])
             let share = try SMB2SharePath(server: "127.0.0.1", share: "photos")
@@ -105,9 +105,9 @@ final class GuestSessionTests: XCTestCase {
         catch { XCTAssertEqual(error as? SMB21GuestError, .signingRequired) }
         let count = await required.requests.count, closed = await required.closed
         XCTAssertEqual(count, 1); XCTAssertTrue(closed)
-        var signed = setup(2, flags: 1); signed[16] = 9
+        var signed = setup(2, flags: 0); signed[16] = 9
         var nonzeroSig = setup(2, flags: 2); nonzeroSig[48] = 1
-        for final in [setup(2, flags: 0), setup(2, flags: 3), setup(2, flags: 4), setup(2, flags: 0x80),
+        for final in [setup(2, flags: 3), setup(2, flags: 4), setup(2, flags: 0x80),
                       setup(2, flags: 1, session: 18), signed, nonzeroSig,
                       setup(2, flags: 1, token: Data([0xa1, 7, 0x30, 5, 0xa0, 3, 0x0a, 1, 3]))] {
             let transport = GuestFixture([negotiate(), setup(1, flags: 0), final])

@@ -40,7 +40,7 @@ swift run usmb --host 192.168.1.10 --port 445 --trust-endpoint --guest shares
 swift run usmb --host 192.168.1.10 --port 445 --share photos --trust-endpoint --guest list
 ```
 
-This is credential-free unsigned SMB 2.1, allowed only for an explicitly trusted local IPv4 literal. `--guest` cannot be combined with `--credentials-stdin`, does not prompt, and reports the guest or anonymous session on stderr; stdout retains the ordinary JSON/binary format. It rejects servers requiring signing instead of attempting to weaken their settings. There is no automatic guest fallback. A server may permit direct share access but deny share enumeration. See [guest access](guest-access.md).
+This is credential-free unsigned SMB 2.1, allowed only for an explicitly trusted local IPv4 literal. `--guest` cannot be combined with `--credentials-stdin`, does not prompt, and reports the guest, anonymous, or unclassified unsigned session on stderr; stdout retains the ordinary JSON/binary format. It rejects servers requiring signing instead of attempting to weaken their settings. There is no automatic guest fallback. A server may permit direct share access but deny share enumeration. See [guest access](guest-access.md).
 
 See [compatibility](compatibility.md) and [security](security.md) before authenticating.
 

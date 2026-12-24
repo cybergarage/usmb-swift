@@ -59,7 +59,7 @@ This API reopens the file at each offset; it is not a snapshot and does not prov
 | --- | --- |
 | `connect(to:credentials:)` | Authenticate and connect to an exact trusted disk share, signed |
 | `connectGuest(to:)`, `guestShares(host:port:trust:)` | Explicit unsigned credential-free access, local IPv4 only |
-| `access` | Report authenticated/signed, unsigned guest, or unsigned anonymous session |
+| `access` | Report authenticated/signed, unsigned guest, unsigned anonymous, or unsigned unclassified session |
 | `openDirectory(components:)`, `nextPage(_:maximumBytes:)`, `closeDirectory(_:)` | Enumerate one directory in bounded pages |
 | `fileMetadata(components:)` | Observe file size |
 | `read(components:offset:maximumBytes:)` | Read a bounded byte range |

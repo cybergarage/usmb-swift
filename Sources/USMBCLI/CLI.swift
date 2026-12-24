@@ -187,7 +187,7 @@ enum CLI {
             case SMB21GuestError.signingRequired:
                 code = 1; message = "Guest mode rejected: server requires signing."
             case SMB21GuestError.unexpectedAuthentication:
-                code = 1; message = "Server did not establish an explicit guest or anonymous session."
+                code = 1; message = "Server did not establish a compatible credential-free session."
             case Failure.credentials, SMB21ReadOnlyError.invalidCredentials:
                 code = 2; message = "Could not read valid credentials."
             case Failure.changedOrTruncated:
@@ -223,9 +223,10 @@ enum CLI {
         switch access {
         case .unsignedGuest: label = "guest"
         case .unsignedAnonymous: label = "anonymous (null)"
+        case .unsignedUnclassified: label = "unclassified (no guest/null flag)"
         case .signedAuthenticated: throw SMB21GuestError.unexpectedAuthentication
         }
-        try FileHandle.standardError.write(contentsOf: Data(("usmb: Server declared an unsigned " + label + " session.\n").utf8))
+        try FileHandle.standardError.write(contentsOf: Data(("usmb: Unsigned session: " + label + " session.\n").utf8))
     }
 
     private static func credentials(_ options: Arguments) throws -> SMB21ReadOnlyClient.Credentials {

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
 
-/// The server-declared session type. Guest and anonymous sessions cannot
+/// Observed session protection and server-declared type, if any. Unsigned sessions cannot
 /// authenticate the peer, sign SMB messages, or encrypt traffic.
 public enum SMB21SessionAccess: Sendable, Equatable {
     case signedAuthenticated
     case unsignedGuest
     case unsignedAnonymous
+    /// Anonymous request succeeded unsigned; peer did not set guest/null flag.
+    case unsignedUnclassified
 }
 
 public enum SMB21GuestError: Error, Sendable, Equatable {

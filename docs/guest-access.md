@@ -14,7 +14,7 @@ import USMB
 let trust = SMB21ReadOnlyClient.GuestTrust.callerAcceptsUnsignedUnauthenticatedLocalEndpoint
 let listing = try await SMB21ReadOnlyClient.guestShares(
     host: "192.168.1.10", trust: trust)
-// listing.access distinguishes unsignedGuest and unsignedAnonymous
+// listing.access distinguishes unsignedGuest, unsignedAnonymous, unsignedUnclassified
 for share in listing.shares { print(share.name) }
 
 let endpoint = try SMB21ReadOnlyClient.GuestEndpoint(
@@ -38,15 +38,18 @@ do {
 - A fresh SMB 2.1 negotiation explicitly does not request mandatory signing.
   If the server advertises mandatory signing, the attempt stops before
   SESSION_SETUP. The route uses the NTLM anonymous response format with no
-  domain, username, password-derived response, workstation, or key. The
-  response must declare exactly guest (flag 1) or anonymous/null (flag 2);
-  unflagged authentication, combined or unknown flags and encrypted
-  sessions fail. An explicit flag is required even if a server can omit null.
+  domain, username, password-derived response, workstation, or key. The response must be unsigned. Flag 1 indicates guest, flag 2 anonymous/null.
+  MS-SMB2 §3.3.5.5.3 permits servers to omit the null flag: zero is accepted
+  only after the credential-free anonymous request with an unsigned success
+  and reported as `unsignedUnclassified`, not authenticated or verified guest.
+  Signed success, combined or unknown flags and encrypted sessions fail.
 - Both guest and anonymous sessions are **unsigned, unauthenticated, and
   unencrypted**. An on-path attacker may observe or change both the request
   and returned content. The guest flag means the unauthenticated peer reports
   guest-account mapping; the null flag means it reports anonymous access.
-  These labels are not cryptographic evidence of identity or authorization.
+  An omitted flag is reported separately as unclassified: the peer did not
+  specify whether it mapped to guest or anonymous. These labels are not
+  cryptographic evidence of identity or authorization.
 - Visible share enumeration is the bounded IPC$/srvsvc NetrShareEnum operation,
   never arbitrary RPC or disk writes. The server may deny enumeration even
   if it permits a known direct share; listed shares are not verified readable.

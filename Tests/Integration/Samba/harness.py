@@ -313,7 +313,7 @@ def verify_cli(port, password):
           flush=True)
 
 
-def verify_guest_cli(port, password, signing_required=False):
+def verify_guest_cli(container, port, password, signing_required=False):
     repo = Path(__file__).resolve().parents[3]
     subprocess.run(("swift", "build", "--product", "usmb"), cwd=repo, check=True, timeout=180)
     binary = str(Path(subprocess.check_output(("swift", "build", "--show-bin-path"), cwd=repo,
@@ -339,6 +339,8 @@ def verify_guest_cli(port, password, signing_required=False):
     shares = call(*root, "--guest", "shares")
     if shares.returncode != 0:
         raise RuntimeError("Guest share enumeration failed: " + shares.stderr.decode(errors="replace"))
+    if b"unclassified" not in shares.stderr or b"Username:" in shares.stderr:
+        raise RuntimeError("Pinned Samba anonymous session classification or prompt mismatch")
     names = [json.loads(line)["name"] for line in shares.stdout.splitlines()]
     if "public-photos" not in names or "hidden-public$" in names or "IPC$" in names:
         raise RuntimeError("Guest share enumeration did not match visibility rules")
@@ -358,6 +360,19 @@ def verify_guest_cli(port, password, signing_required=False):
     denied = call(*root, "--guest", "--share", "fixtures", "list")
     if denied.returncode != 1 or denied.stdout:
         raise RuntimeError("Guest client entered an authenticated-only share")
+    # Reference client confirms even the disposable server enforces read-only access.
+    reference = ("exec", container, "smbclient", "//127.0.0.1/public-photos", "-U", "%", "-N",
+                 "--use-kerberos=off", "--option", "client min protocol=SMB2_10",
+                 "--option", "client max protocol=SMB2_10")
+    docker(*reference, "-c", "cd nested; get sample.txt /tmp/usmb-guest-result")
+    if docker("exec", container, "cat", "/tmp/usmb-guest-result").stdout != PAYLOAD:
+        raise RuntimeError("Anonymous reference client's bytes differ")
+    rejected_write = docker(*reference, "-c", "put /tmp/usmb-guest-result denied-guest-write.txt", check=False)
+    if not any(status in rejected_write.stdout + rejected_write.stderr for status in (
+            b"NT_STATUS_ACCESS_DENIED", b"NT_STATUS_MEDIA_WRITE_PROTECTED")):
+        raise RuntimeError("Anonymous reference client's write was not denied")
+    docker("exec", container, "test", "!", "-e", "/usmb/share/denied-guest-write.txt")
+    print("PASS anonymous reference fixture write denied and target absent", flush=True)
     # On same guest-enabled server, legitimate signed access remains signed,
     # and a nonexistent user mapped to guest must not be accepted by signed API.
     authenticated = call(*root, "--share", "fixtures", "--credentials-stdin", "stat",
@@ -419,7 +434,7 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
         if swift_cli:
             verify_cli(port, password)
         if swift_guest:
-            verify_guest_cli(port, password, signing_required=guest_required)
+            verify_guest_cli(container, port, password, signing_required=guest_required)
         if hold:
             print(f"Endpoint 127.0.0.1:{port}; share fixtures; user WORKGROUP\\\\fixture.")
             print(f"Retrieve the disposable password locally: docker exec {name} cat /usmb/password")

@@ -201,6 +201,11 @@ public actor SMB21SignedSession {
             switch final.sessionFlags {
             case 1: access = .unsignedGuest
             case 2: access = .unsignedAnonymous
+            case 0:
+                // MS-SMB2 3.3.5.5.3 permits anonymous IS_NULL to be omitted.
+                // We sent only an anonymous token, so an unsigned success is
+                // necessarily unverified and never classified as authenticated.
+                access = .unsignedUnclassified
             default: throw SMB21GuestError.unexpectedAuthentication
             }
             try SPNEGO.requireAnonymousComplete(final.token)
