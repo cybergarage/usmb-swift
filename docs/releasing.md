@@ -1,0 +1,25 @@
+# Release and distribution
+
+## Initial v1.0.0 release
+
+The release is intentionally scoped to the documented signed SMB 2.1 read-only library and macOS commands. SMB 3.1.1 work remains experimental and internal. No external runtime dependencies are introduced.
+
+Before publishing:
+
+1. Review the [API compatibility policy](api.md#versioning-and-compatibility), [security](security.md), and [tested server matrix](compatibility.md).
+2. Require successful Swift test, simulator build and CI at the exact merged main commit; confirm package metadata and zero external package dependencies with `swift package dump-package`.
+3. Confirm the changelog and release-notes match the tested code, platform requirements, and limitations. Verify the intended tag does not already exist.
+4. With release authorization, publish GitHub release `v1.0.0` at the verified main commit and check the public tag and release. SwiftPM resolves Git version tags as semantic versions; the dependency specification uses the numeric version `1.0.0`. See [SwiftPM publication](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
+5. From an independent consumer package or Xcode project resolve the version-tagged dependency; verify the library can be imported and built. Do not move a published tag to correct defects; use a new version.
+
+## Swift Package Index
+
+The [Swift Package Index](https://swiftpackageindex.com/) indexes public Swift packages, including version and platform compatibility. It is distinct from a source archive registry. After the first SemVer tag is public, submit the repository URL through [Add a Package](https://swiftpackageindex.com/add-a-package):
+
+```text
+https://github.com/cybergarage/usmb-swift.git
+```
+
+Check the listing and compatibility build results. Add the generated Swift and platform badges and consider DocC publication after the listing is confirmed. Do not advertise a listing before it exists. Apple and Swift Package Index have announced work toward a public Swift package registry; availability and publishing rules should be verified when that service is offered ([Swift.org announcement](https://www.swift.org/blog/swift-package-index-update/)).
+
+The GitHub tag remains sufficient for Xcode/SwiftPM distribution; index approval is not required for users to install a tagged Git package.

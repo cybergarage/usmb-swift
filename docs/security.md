@@ -1,0 +1,23 @@
+# Security model
+
+## Scope and trust
+
+- Select a host, port and share you control or independently trust. The client does not independently authenticate a server's identity using NTLM.
+- The only public authenticated file API uses SMB 2.1 with NTLMv2 and mandatory signing. It rejects unsigned, invalid-signature, guest or null sessions; it does not fall back to another dialect or anonymous access.
+- Signing provides integrity and possession of session keys, not confidentiality. Use on trusted networks. Servers requiring SMB 3 encryption are outside this public client's scope.
+- Bonjour advertisements and unauthenticated negotiation responses establish neither identity nor share access. Never send credentials solely on the basis of discovery.
+
+## Credentials and file operations
+
+- Credentials are supplied by the caller for one connection, not read from ambient credentials or stored by the package. Do not log user names, passwords, tokens, keys or file paths. Redacted descriptions do not guarantee erasure of all in-memory Swift copies.
+- There are no write, create, delete, rename or truncate operations in the high-level API. Existing regular files only; traversal/alternate-stream components are rejected. Server-side permissions still matter.
+- Fail closed on invalid signatures, correlation failures, timeout, transport loss and canceled operations. Reconnect only by explicit application action.
+- File ranges are bounded; repeated range reads reopen a file and do not create a snapshot. Check observed sizes and enforce application resource/time limits.
+
+## Cryptography and dependencies
+
+Production targets use Apple APIs only: Foundation, Network, CryptoKit, CommonCrypto, and Darwin for the macOS command-line tools. CommonCrypto MD4 and CryptoKit HMAC-MD5 are used for legacy NTLMv2 compatibility, not for new application cryptographic designs. SHA-256 HMAC signs SMB 2.1. The internal SMB 3.1.1 research uses additional CryptoKit primitives; it is not a public encrypted SMB session API.
+
+The library and executables are distributed under [Apache-2.0](../LICENSE); the SwiftPM manifest declares no third-party packages and no GPL/LGPL-licensed SMB implementation is linked into these products. The development-only isolated Samba fixture and OpenSSL helper are not linked into or distributed with the products. This does not change the licenses of those independent test tools or the obligations of an application that adds its own dependencies.
+
+See [protocol details](protocol.md), [tested compatibility](compatibility.md) and [integration tests](testing.md).
