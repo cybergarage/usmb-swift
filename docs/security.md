@@ -5,7 +5,7 @@
 - Select a host, port and share you control or independently trust. The client does not independently authenticate a server's identity using NTLM.
 - The only public authenticated file API uses SMB 2.1 with NTLMv2 and mandatory signing. It rejects unsigned, invalid-signature, guest or null sessions; it does not fall back to another dialect or anonymous access.
 - Signing provides integrity and possession of session keys, not confidentiality. Use on trusted networks. Servers requiring SMB 3 encryption are outside this public client's scope.
-- Bonjour advertisements, WS-Discovery Computer responses and unauthenticated negotiation responses establish neither identity nor share access. Never send credentials solely on the basis of discovery. WS-Discovery matches only correlated Computer responses on the originating IPv4 subnet, rejects oversized or DTD-bearing XML, and never follows network-advertised XAddrs URLs. These limits do not authenticate discovery responses.
+- Bonjour advertisements, WS-Discovery Computer responses and unauthenticated negotiation responses establish neither identity nor share access. Never send credentials solely on the basis of discovery. WS-Discovery matches only correlated Computer responses on the originating IPv4 subnet, rejects oversized or DTD-bearing XML, and only uses strictly validated same-sender XAddrs for optional computer-name metadata (see [constraints](ws-discovery-metadata.md)). These limits do not authenticate discovery responses.
 
 ## Credentials and file operations
 

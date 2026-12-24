@@ -30,7 +30,7 @@ public enum SMBDiscoveryError: Error {
     case invalidTimeout
 }
 
-/// Explicit, bounded LAN browsing. No authentication, port sweeps or HTTP requests.
+/// Explicit, bounded LAN browsing, including optional correlated WSD metadata. No authentication or port sweeps.
 public enum SMBDiscovery {
     @MainActor
     public static func search(timeout: Int = 5,
@@ -66,11 +66,14 @@ struct DiscoveryAdvertisement: Sendable {
         let port: Int
     }
     private struct Group {
-        var names = Set<String>()
+        var bonjourNames = Set<String>()
+        var wsdNames = Set<String>()
         var addresses = Set<String>()
         var sources = Set<SMBDiscoveryProtocol>()
         mutating func add(_ item: DiscoveryAdvertisement) {
-            if let name = item.name, !name.isEmpty { names.insert(name) }
+            if let name = item.name, !name.isEmpty {
+                if item.source == .bonjour { bonjourNames.insert(name) } else { wsdNames.insert(name) }
+            }
             addresses.formUnion(item.addresses)
             sources.insert(item.source)
         }
@@ -98,7 +101,7 @@ struct DiscoveryAdvertisement: Sendable {
             }
         }
         return groups.map { key, group in
-            SMBDiscoveredEndpoint(host: key.host, port: key.port, names: group.names.sorted(),
+            SMBDiscoveredEndpoint(host: key.host, port: key.port, names: group.bonjourNames.sorted() + group.wsdNames.subtracting(group.bonjourNames).sorted(),
                                   addresses: group.addresses.sorted(),
                                   sources: group.sources.sorted { $0.rawValue < $1.rawValue })
         }.sorted { $0.host == $1.host ? $0.port < $1.port : $0.host < $1.host }

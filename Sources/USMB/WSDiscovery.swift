@@ -27,17 +27,19 @@ struct WSDiscoveryProbe: Sendable {
         """.utf8)
     }
 
-    func matches(_ data: Data) -> Bool {
-        // Limit unauthenticated XML work, reject DTDs, and never follow XAddrs.
+    func matches(_ data: Data) -> Bool { parse(data) != nil }
+
+    func parse(_ data: Data) -> [WSMetadataHint]? {
+        // Limit unauthenticated XML work; only extract same-match metadata hints.
         guard data.count <= 32_768, !data.contains(0), let xml = String(data: data, encoding: .utf8),
-              !xml.contains("<!DOCTYPE"), !xml.contains("<!ENTITY") else { return false }
+              !xml.contains("<!DOCTYPE"), !xml.contains("<!ENTITY") else { return nil }
         let delegate = ProbeMatchParser(probe: self)
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
         parser.shouldReportNamespacePrefixes = true
         parser.shouldResolveExternalEntities = false
         parser.delegate = delegate
-        return parser.parse() && delegate.accepted
+        return parser.parse() && delegate.accepted ? delegate.hints : nil
     }
 }
 
@@ -49,7 +51,15 @@ private final class ProbeMatchParser: NSObject, XMLParserDelegate {
     let probe: WSDiscoveryProbe
     private var path: [Element] = []
     private var namespaces: [String: [String]] = [:]
-    private var text = ""
+    private var texts: [String] = []
+    private var hasChild: [Bool] = []
+    private var matchType = false
+    private var typesSeen = false
+    private var referenceSeen = false
+    private var endpoint: String?
+    private var xaddrs: String?
+    private var ambiguousHint = false
+    private(set) var hints: [WSMetadataHint] = []
     private var elements = 0
     private var action: String?
     private var relates: String?
@@ -68,31 +78,56 @@ private final class ProbeMatchParser: NSObject, XMLParserDelegate {
         path.append(Element(namespace: namespaceURI ?? "", name: elementName))
         elements += 1
         if path.count > 32 || elements > 512 { invalid = true; parser.abortParsing() }
-        text = ""
+        if !hasChild.isEmpty { hasChild[hasChild.count - 1] = true }
+        texts.append(""); hasChild.append(false)
+        if path == matchPath {
+            matchType = false; typesSeen = false; referenceSeen = false; endpoint = nil; xaddrs = nil; ambiguousHint = false
+        }
+        if path == matchPath + [.init(namespace: probe.addressing, name: "EndpointReference")] {
+            if referenceSeen { ambiguousHint = true }; referenceSeen = true
+        }
     }
-    func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+    private var matchPath: [Element] {
+        [.init(namespace: WSDiscoveryProbe.soap, name: "Envelope"), .init(namespace: WSDiscoveryProbe.soap, name: "Body"),
+         .init(namespace: probe.discovery, name: "ProbeMatches"), .init(namespace: probe.discovery, name: "ProbeMatch")]
+    }
+    func parser(_ parser: XMLParser, foundCharacters string: String) { if !texts.isEmpty { texts[texts.count - 1] += string } }
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let envelope = Element(namespace: WSDiscoveryProbe.soap, name: "Envelope")
         let header = Element(namespace: WSDiscoveryProbe.soap, name: "Header")
-        let body = Element(namespace: WSDiscoveryProbe.soap, name: "Body")
-        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = (texts.popLast() ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nested = hasChild.popLast() ?? true
         if path == [envelope, header, .init(namespace: probe.addressing, name: "Action")] {
-            if action != nil { invalid = true }; action = content
+            if action != nil || nested { invalid = true }; action = content
         }
         if path == [envelope, header, .init(namespace: probe.addressing, name: "RelatesTo")] {
-            if relates != nil { invalid = true }; relates = content
+            if relates != nil || nested { invalid = true }; relates = content
         }
-        if path == [envelope, body, .init(namespace: probe.discovery, name: "ProbeMatches"),
-                    .init(namespace: probe.discovery, name: "ProbeMatch"), .init(namespace: probe.discovery, name: "Types")] {
-            for value in content.split(whereSeparator: \.isWhitespace) {
-                let parts = value.split(separator: ":", omittingEmptySubsequences: false)
-                let prefix = parts.count == 2 ? String(parts[0]) : ""
-                if (parts.count == 1 || parts.count == 2), parts.last == "Computer",
-                   namespaces[prefix]?.last == WSDiscoveryProbe.computer { match = true }
+        if path == matchPath + [.init(namespace: probe.discovery, name: "Types")] {
+            if typesSeen || nested { ambiguousHint = true }; typesSeen = true
+            if !nested {
+                for value in content.split(whereSeparator: \.isWhitespace) {
+                    let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+                    let prefix = parts.count == 2 ? String(parts[0]) : ""
+                    if (parts.count == 1 || parts.count == 2), parts.last == "Computer",
+                       namespaces[prefix]?.last == WSDiscoveryProbe.computer { matchType = true }
+                }
+            }
+        }
+        if path == matchPath + [.init(namespace: probe.addressing, name: "EndpointReference"), .init(namespace: probe.addressing, name: "Address")] {
+            if endpoint != nil || nested { ambiguousHint = true }; endpoint = content
+        }
+        if path == matchPath + [.init(namespace: probe.discovery, name: "XAddrs")] {
+            if xaddrs != nil || nested { ambiguousHint = true }; xaddrs = content
+        }
+        if path == matchPath, matchType {
+            match = true
+            if !ambiguousHint, let endpoint, let xaddrs, hints.count < 16,
+               probe.addressing == WSMetadataTarget.addressing {
+                hints.append(.init(endpoint: endpoint, xaddrs: xaddrs))
             }
         }
         _ = path.popLast()
-        text = ""
     }
 }
 
@@ -181,6 +216,7 @@ struct WSDiscoverySearch {
         var successfulSend = false
         var failedSockets = Set<Int32>()
         var hosts = Set<String>()
+        let metadata = WSMetadataEnrichment(deadline: deadline)
         var packets = 0
         var retransmissions = 0
         var nextSend = ProcessInfo.processInfo.systemUptime
@@ -227,13 +263,18 @@ struct WSDiscoverySearch {
                 guard sender.sin_family == AF_INET, source != local.ip.s_addr,
                       source & mask == local.ip.s_addr & mask, hostBits != 0, hostBits != ~mask,
                       count <= 32_768, let host = numericAddress(sender.sin_addr),
-                      probes.contains(where: { $0.matches(Data(buffer.prefix(count))) }) else { continue }
-                if hosts.count < 256 || hosts.contains(host) { hosts.insert(host) }
-                else { partial = true }
+                      let hints = probes.lazy.compactMap({ $0.parse(Data(buffer.prefix(count))) }).first else { continue }
+                if hosts.count < 256 || hosts.contains(host) {
+                    hosts.insert(host)
+                    if let target = hints.lazy.compactMap({ WSMetadataTarget(sender: host, hint: $0) }).first {
+                        await metadata.submit(target)
+                    }
+                } else { partial = true }
             }
             if packets > 1024 || failedSockets.count == sockets.count { break }
         }
-        let items = hosts.map { DiscoveryAdvertisement(host: $0, port: 445, name: nil, addresses: [$0], source: .wsDiscovery) }
+        let names = await metadata.finish()
+        let items = hosts.map { DiscoveryAdvertisement(host: $0, port: 445, name: names[$0], addresses: [$0], source: .wsDiscovery) }
         return .init(items: items, status: !successfulSend ? .failed : (partial ? .partial : .complete))
     }
 }
