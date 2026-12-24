@@ -15,14 +15,16 @@
 
 ## Physical-server compatibility
 
-Confirmed using the macOS `usmb` client on December 24, 2026, following standard SMB 2.1 negotiation and signed authentication. Synthetic text fixtures were used for read verification; no credentials, LAN addresses or personal data are included.
+Physical tests used the macOS `usmb` client on December 24, 2026, following standard SMB 2.1 negotiation and signed authentication where successful. Synthetic text fixtures were used for read verification; no credentials, LAN addresses or personal data are included.
 
-| Server | SMB 2.1 negotiate | Signing advertised | Authenticated listing | File contents |
+| Server | Client revision | SMB 2.1 negotiate | Authenticated listing | File contents |
 | --- | --- | --- | --- | --- |
-| Ubuntu 26.04.1 LTS / Samba 4.23.6 | Pass | Required | Pass | Expected synthetic text |
-| QNAP NAS | Pass | Enabled | Pass | Expected synthetic text in a subdirectory |
+| Ubuntu 26.04.1 LTS / Samba 4.23.6 | v1.0.0 | Pass | Pass | Expected synthetic text |
+| QNAP NAS | v1.0.0 | Pass | Pass | Expected synthetic text in a subdirectory |
+| Windows 10 Pro (22H2, build 19045) | v1.1.0 interoperability fix | Pass | Pass | Exact 42-byte synthetic fixture |
+| Windows 11 Pro (25H2, build 26200) | v1.1.0 interoperability fix | Pass | Authentication failed | Not reached ([#34](https://github.com/cybergarage/usmb-swift/issues/34)) |
 
-These are reports of successful operations using the existing macOS CLI on these exact devices, not certification or a claim of compatibility with every configuration. QNAP firmware version was not recorded. The signed client requires signing even if the server advertises it as optional. This does not establish encrypted SMB 3, Windows Server interoperability, authenticated SMB file access from a physical iPhone or sustained media streaming.
+These are device-specific observations, not certification or a claim of universal compatibility. Windows 10 used a diagnostic build with the same wire changes as the release fix. Windows 11 returned `STATUS_LOGON_FAILURE`; the native macOS SMB client also failed authentication and Windows-to-Windows access succeeded. The cause remains unresolved. An isolated Samba 4.25.3 test with the updated client passed signed authentication, directory paging and exact file reads, including wrong-password and denied-access rejection. QNAP firmware version was not recorded. The signed client requires signing even if the server advertises it as optional. This does not establish encrypted SMB 3, Windows Server interoperability, authenticated SMB file access from a physical iPhone or sustained media streaming.
 
 ## Physical-device discovery
 
@@ -37,7 +39,7 @@ On December 24, 2026, the same discovery implementation was verified on a Mac mi
 
 Windows hosts were discoverable after the trusted LAN was configured as Private and the Function Discovery Provider Host and Function Discovery Resource Publication services were started. Neither host responded before those prerequisites were met. The two clients each returned five candidates in combined searches, including the QNAP once.
 
-These tests verify discovery only, not authentication, SMB access, or identity of a discovered endpoint. No Windows or iPhone authenticated file operation was performed. The IPv4-only WS-Discovery scope and iOS permission requirements remain unchanged.
+These tests verify discovery only, not authentication, SMB access, or identity of a discovered endpoint. Authenticated Windows results are reported separately above; physical iPhone file access has not been verified. The IPv4-only WS-Discovery scope and iOS permission requirements remain unchanged.
 
 ## Automated checks
 

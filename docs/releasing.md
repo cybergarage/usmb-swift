@@ -14,7 +14,7 @@ Before publishing:
 
 ## 1.1.0 release notes
 
-This backward-compatible feature release introduces bounded Bonjour and IPv4 WS-Discovery Computer browsing. The existing signed SMB 2.1 read-only client behavior and `v1.0.0` tag are retained. WS-Discovery against Windows 10, Windows 11 and QNAP, and combined Bonjour/WS-Discovery with QNAP deduplication, were verified on macOS and a physical iPhone. See the [discovery matrix](compatibility.md#physical-device-discovery). The discovery API is not server identity or reachability verification. No third-party runtime dependency was added.
+This backward-compatible feature release introduces bounded Bonjour and IPv4 WS-Discovery Computer browsing. The signed SMB 2.1 read-only API and `v1.0.0` tag are retained. It fixes Windows interoperability for the SPNEGO MIC exchange and empty directory-termination response, retaining mandatory signing and reciprocal MIC verification. Windows 10 signed listing and exact read succeeded; Windows 11 authentication remains an [open issue](https://github.com/cybergarage/usmb-swift/issues/34). WS-Discovery against Windows 10, Windows 11 and QNAP, and combined Bonjour/WS-Discovery with QNAP deduplication, were verified on macOS and a physical iPhone. See the [discovery matrix](compatibility.md#physical-device-discovery). The discovery API is not server identity or reachability verification. No third-party runtime dependency was added.
 
 ## Swift Package Index
 
