@@ -17,7 +17,7 @@ A lightweight, Apple-native SMB client for Swift. uSMB (micro SMB) is designed f
 - Swift concurrency (async/await), explicit cancellation and fail-closed protocol handling.
 - `usmb`: macOS file listing, metadata and binary file reads.
 - `usmbsearch`: macOS parallel Bonjour and WS-Discovery browsing (Windows-compatible computer candidates).
-- Verified signed SMB access and file reads on Ubuntu Samba, QNAP NAS, and Windows 10. Windows 11 discovery is verified; authenticated file access remains an [open compatibility item](https://github.com/cybergarage/usmb-swift/issues/34).
+- Verified signed SMB access and file reads on Ubuntu Samba, QNAP NAS, Windows 10, and Windows 11.
 - Verified WS-Discovery on macOS and physical iPhone against Windows 10, Windows 11, and QNAP NAS, with combined Bonjour discovery and deduplication.
 
 SMB 3.1.1 support is experimental and internal; the public authenticated client supports SMB 2.1 only. SMB signing is not encryption or independent server authentication. See [supported features](docs/compatibility.md) and [security](docs/security.md).
