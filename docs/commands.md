@@ -22,6 +22,7 @@ Each JSON line retains `host`, `port` and `names`; adds `addresses` (resolved IP
 ## usmb
 
 ```sh
+swift run usmb --host files.example.test --port 445 --trust-endpoint shares
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint list
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint stat -- album photo.jpg
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint \
@@ -29,6 +30,8 @@ swift run usmb --host files.example.test --port 445 --share photos --trust-endpo
 ```
 
 The commands ask for username, domain and password without echo. For noninteractive callers, `--credentials-stdin` reads exactly three newline-terminated UTF-8 input fields (username, domain, password; the domain may be empty). Deliver them from an approved secret source over a private pipe. There are no credential flags or environment variables, and the tool does not store credentials. `list` writes one JSON object per line, `stat` writes JSON, and `read` writes only binary file bytes to stdout. Redirected output can be partial on an error; keep it only if the process exits with status 0. SMB signing does not encrypt the file in transit. `--trust-endpoint` is not a certificate check.
+
+The `shares` command emits one JSON object per visible disk share, excluding hidden, administrative, printer and IPC shares. See [share enumeration](share-enumeration.md) for limits and semantics.
 
 See [compatibility](compatibility.md) and [security](security.md) before authenticating.
 
