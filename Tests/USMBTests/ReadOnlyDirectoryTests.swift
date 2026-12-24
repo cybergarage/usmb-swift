@@ -25,6 +25,28 @@ final class ReadOnlyDirectoryTests: XCTestCase {
         }
     }
 
+    func testSignedEmptyEndResponseWithOrWithoutSambaPad() throws {
+        let key = try SMB21SigningKey(Data(0..<16))
+        let query = SMB2QueryDirectory(exchange: exchange, fileID: file, restart: false, maximumBytes: 576)
+        var writer = exchange.request(.queryDirectory)
+        writer.data[16] = 1
+        var status = WireWriter(); status.put(UInt32(0x8000_0006))
+        writer.data.replaceSubrange(8..<12, with: status.data)
+        writer.put(UInt16(9)); writer.put(UInt16(0)); writer.put(UInt32(0))
+        XCTAssertEqual(writer.data.count, 72)
+        for padding in [Data(), Data([0])] {
+            let packet = try key.sign(writer.data + padding)
+            XCTAssertTrue(try query.decode(packet, using: key).finished)
+            var tampered = packet; tampered[48] ^= 1
+            XCTAssertThrowsError(try query.decode(tampered, using: key))
+        }
+        XCTAssertThrowsError(try query.decode(key.sign(writer.data + Data([0, 0])), using: key))
+        var wrongLength = writer.data; wrongLength[68] = 2
+        XCTAssertThrowsError(try query.decode(key.sign(wrongLength), using: key))
+        var wrongContext = writer.data; wrongContext[66] = 1
+        XCTAssertThrowsError(try query.decode(key.sign(wrongContext), using: key))
+    }
+
     func testDirectoryNamesAndHostileOffsets() throws {
         let key = try SMB21SigningKey(Data(0..<16))
         let query = SMB2QueryDirectory(exchange: exchange, fileID: file, restart: true, maximumBytes: 576)

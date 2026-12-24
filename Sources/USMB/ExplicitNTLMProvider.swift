@@ -51,7 +51,6 @@ actor ExplicitNTLMProvider: CustomStringConvertible, CustomDebugStringConvertibl
         case initial(ExplicitNTLMCredentials)
         case challenge(ExplicitNTLMCredentials, Data)
         case completion(Data)
-        case afterMIC(Data)
         case completed(Data)
         case closed
     }
@@ -94,25 +93,16 @@ actor ExplicitNTLMProvider: CustomStringConvertible, CustomDebugStringConvertibl
             let response = try NTLMAuthenticateMessage.encode(
                 negotiate: negotiate, challenge: challenge, user: credentials.user, domain: credentials.domain,
                 password: credentials.password, clientChallenge: nonce, timestamp: timestamp)
-            let result = try SPNEGO.response(mechanismToken: response.token)
+            let result = try SPNEGO.response(
+                mechanismToken: response.token, mic: NTLMMechListMIC.clientResponse(response.sessionBaseKey))
             state = .completion(response.sessionBaseKey)
             return result
         case .completion(let base):
             state = .closed
-            do {
-                try SPNEGO.requireComplete(serverToken)
-                state = .completed(base)
-                return nil
-            } catch SPNEGOError.malformedToken {
-                let mic = try SPNEGO.acceptIncompleteMIC(serverToken)
-                try NTLMMechListMIC.requireServerMIC(mic, exportedKey: base)
-                state = .afterMIC(base)
-                return try SPNEGO.micResponse(NTLMMechListMIC.clientResponse(base))
-            }
-        case .afterMIC(let base):
-            state = .closed
-            do { try SPNEGO.requireComplete(serverToken) }
+            let mic: Data
+            do { mic = try SPNEGO.acceptCompleteMIC(serverToken) }
             catch let error as SPNEGOError { throw ExplicitNTLMError.spnegoCompletion(error) }
+            try NTLMMechListMIC.requireServerMIC(mic, exportedKey: base)
             state = .completed(base)
             return nil
         case .completed, .closed:

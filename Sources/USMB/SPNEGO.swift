@@ -21,29 +21,12 @@ enum SPNEGO {
             tlv(0xa0, ntlmMechanismList) + tlv(0xa2, tlv(0x04, mechanismToken)))))
     }
 
-    static func response(mechanismToken: Data) throws -> Data {
+    /// Include the mechanism-list MIC with the final NTLM token, rather than
+    /// requiring another SESSION_SETUP exchange (RFC 4178 section 5(c)).
+    static func response(mechanismToken: Data, mic: Data) throws -> Data {
         try checkMechanismToken(mechanismToken)
-        return tlv(0xa1, tlv(0x30, tlv(0xa2, tlv(0x04, mechanismToken))))
-    }
-
-    /// A reciprocal NTLM mechListMIC continuation, not a mechanism token.
-    static func micResponse(_ mic: Data) throws -> Data {
         guard mic.count == 16 else { throw SPNEGOError.malformedToken }
-        return tlv(0xa1, tlv(0x30, tlv(0xa3, tlv(0x04, mic))))
-    }
-
-    static func acceptIncompleteMIC(_ token: Data) throws -> Data {
-        var seq = try responseSequence(token)
-        guard try unwrap(0x0a, in: seq.read(0xa0)) == Data([1])
-        else { throw SPNEGOError.malformedToken }
-        if seq.nextTag == 0xa1 {
-            guard try unwrap(0x06, in: seq.read(0xa1)) == ntlmOID
-            else { throw SPNEGOError.unsupportedMechanism }
-        }
-        let mic = try unwrap(0x04, in: seq.read(0xa3))
-        try seq.end()
-        guard mic.count == 16 else { throw SPNEGOError.malformedToken }
-        return mic
+        return tlv(0xa1, tlv(0x30, tlv(0xa2, tlv(0x04, mechanismToken)) + tlv(0xa3, tlv(0x04, mic))))
     }
 
     /// Inspect the SMB NEGOTIATE security blob (server-first NegTokenInit2).
@@ -94,20 +77,23 @@ enum SPNEGO {
         return responseToken
     }
 
-    /// Only a completed response with no additional security token/MIC is supported.
-    /// The enclosing SMB SESSION_SETUP signature must still verify.
-    static func requireComplete(_ token: Data) throws {
+    /// After supplying our MIC with the last mechanism token, require the
+    /// peer MIC in the completed response. The provider validates that MIC,
+    /// and the enclosing SMB SESSION_SETUP signature must still verify.
+    static func acceptCompleteMIC(_ token: Data) throws -> Data {
         var seq = try responseSequence(token)
         let state = try unwrap(0x0a, in: seq.read(0xa0))
         if state == Data([2]) { throw SPNEGOError.rejected }
-        if state == Data([3]) || seq.nextTag == 0xa3 { throw SPNEGOError.unsupportedMIC }
+        if state == Data([3]) { throw SPNEGOError.unsupportedMIC }
         guard state == Data([0]) else { throw SPNEGOError.malformedToken }
         if seq.nextTag == 0xa1 {
             guard try unwrap(0x06, in: seq.read(0xa1)) == ntlmOID
             else { throw SPNEGOError.unsupportedMechanism }
         }
-        if seq.nextTag == 0xa3 { throw SPNEGOError.unsupportedMIC }
+        let mic = try unwrap(0x04, in: seq.read(0xa3))
         try seq.end()
+        guard mic.count == 16 else { throw SPNEGOError.malformedToken }
+        return mic
     }
 
     private static func checkMechanismToken(_ value: Data) throws {

@@ -52,6 +52,16 @@ jobs:
       - name: Harness unit tests
         working-directory: Tests/Integration/Samba
         run: python3 -B -m unittest -v
+      - name: Pull pinned Samba image
+        working-directory: Tests/Integration/Samba
+        run: |
+          image="$(cat image.lock)"
+          [[ "$image" =~ ^quay\.io/samba\.org/samba-server@sha256:[a-f0-9]{64}$ ]]
+          for attempt in 1 2 3; do
+            if docker pull "$image"; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep "$((attempt * 10))"; fi
+          done
+          exit 1
       - name: Isolated reference matrix
         working-directory: Tests/Integration/Samba
         run: python3 harness.py --matrix --no-publish --timeout 45

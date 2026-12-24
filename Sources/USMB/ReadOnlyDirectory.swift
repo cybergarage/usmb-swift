@@ -61,9 +61,12 @@ struct SMB2QueryDirectory: Sendable {
         let wire = WireReader(packet)
         if header.status.rawValue == 0x8000_0006 || (restart && header.status.rawValue == 0xc000_000f) {
             // STATUS_NO_MORE_FILES or (first query only) STATUS_NO_SUCH_FILE.
-            guard wire.count >= 73, wire.le(64, as: UInt16.self) == 9,
+            // MS-SMB2 2.2.2: StructureSize remains 9 even if ErrorData is empty.
+            // Windows sends 72 bytes for ByteCount=0; Samba includes one pad byte.
+            guard wire.count >= 72, wire.le(64, as: UInt16.self) == 9,
                   wire.le(66, as: UInt16.self) == 0,
-                  wire.count == 72 + max(1, Int(wire.le(68, as: UInt32.self)))
+                  wire.count == 72 + Int(wire.le(68, as: UInt32.self)) ||
+                  (wire.count == 73 && wire.le(68, as: UInt32.self) == 0)
             else { throw SMB2DirectoryWireError.malformedReply }
             return SMB2DirectoryPage(entries: [], finished: true, credits: header.credits, names: [])
         }
