@@ -55,7 +55,7 @@ struct SMB2TreeConnectReply: Sendable {
     let capabilities: UInt32
     let maximalAccess: UInt32
 
-    init(decoding packet: Data, request: SMB2TreeConnectRequest, using key: SMB21SigningKey) throws {
+    init(decoding packet: Data, request: SMB2TreeConnectRequest, using key: SMB21SigningKey, expectedType: UInt8 = 1) throws {
         let header = try SMB2Header(decoding: packet)
         guard header.command == .treeConnect, header.messageID == request.messageID,
               header.sessionID == request.sessionID, header.nextCommand == 0
@@ -70,7 +70,7 @@ struct SMB2TreeConnectReply: Sendable {
         // targets rather than silently treating them as ordinary local paths.
         let flags = bytes.le(68, as: UInt32.self)
         let caps = bytes.le(72, as: UInt32.self)
-        guard bytes.data[66] == 1, flags & 0x0000_8003 == 0, caps & 0x0000_0008 == 0
+        guard bytes.data[66] == expectedType, flags & 0x0000_8003 == 0, caps & 0x0000_0008 == 0
         else { throw SMB2TreeWireError.unsupportedShare }
         treeID = header.treeID; creditsGranted = header.credits
         shareFlags = flags; capabilities = caps; maximalAccess = bytes.le(76)

@@ -28,9 +28,20 @@ public actor SMB2NetworkTransport: SMB2Transport {
     }
 
     public func exchange(_ request: Data) async throws -> Data {
+        try await exchangeFrame(request, permitPipePending: false).packet
+    }
+
+    /// Only internal named-pipe operations may consume a correlated interim
+    /// notification. No RPC data is accepted until the signed final reply.
+    func exchangePipe(_ request: Data) async throws -> SMBPipeReply {
+        try await exchangeFrame(request, permitPipePending: true)
+    }
+
+    private func exchangeFrame(_ request: Data, permitPipePending: Bool) async throws -> SMBPipeReply {
         guard !closed else { throw USMBError.transportClosed }
         guard !exchanging else { throw USMBError.transportBusy }
         let framed = try DirectTCP.frame(request, maximum: maximum)
+        let requestHeader = permitPipePending ? try SMB2Header(decoding: request) : nil
         let connect = !started
         started = true
         exchanging = true
@@ -40,8 +51,8 @@ public actor SMB2NetworkTransport: SMB2Transport {
         let maximum = self.maximum
         do {
             let response = try await withTaskCancellationHandler {
-                try await withThrowingTaskGroup(of: Data.self) { group in
-                    group.addTask { try await Self.transfer(framed, over: connection, connect: connect, maximum: maximum) }
+                try await withThrowingTaskGroup(of: SMBPipeReply.self) { group in
+                    group.addTask { try await Self.transfer(framed, over: connection, connect: connect, maximum: maximum, pipeRequest: requestHeader) }
                     group.addTask {
                         try await Task.sleep(for: timeout)
                         throw USMBError.timeout
@@ -62,7 +73,7 @@ public actor SMB2NetworkTransport: SMB2Transport {
         }
     }
 
-    private static func transfer(_ framed: Data, over connection: NWConnection, connect: Bool, maximum: Int) async throws -> Data {
+    private static func transfer(_ framed: Data, over connection: NWConnection, connect: Bool, maximum: Int, pipeRequest: SMB2Header?) async throws -> SMBPipeReply {
         try await withTaskCancellationHandler {
             if connect {
                 let (states, emitter) = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -87,6 +98,7 @@ public actor SMB2NetworkTransport: SMB2Transport {
                 })
             }
             var decoder = try DirectTCPDecoder(maximum: maximum)
+            var pipeReceiver = pipeRequest.map { SMBPipeReply.Receiver(request: $0) }
             while true {
                 try Task.checkCancellation()
                 let chunk: (Data, Bool) = try await withCheckedThrowingContinuation { continuation in
@@ -96,10 +108,15 @@ public actor SMB2NetworkTransport: SMB2Transport {
                     }
                 }
                 let frames = try decoder.append(chunk.0)
-                if let packet = frames.first {
-                    guard frames.count == 1, !decoder.hasPartialFrame else { throw USMBError.correlationMismatch }
+                for (index, packet) in frames.enumerated() {
+                    let response: SMBPipeReply
+                    if pipeReceiver != nil {
+                        guard let final = try pipeReceiver?.receive(packet) else { continue }
+                        response = final
+                    } else { response = SMBPipeReply(packet: packet, pending: nil) }
+                    guard index == frames.count - 1, !decoder.hasPartialFrame else { throw USMBError.correlationMismatch }
                     try Task.checkCancellation()
-                    return packet
+                    return response
                 }
                 if chunk.1 {
                     try decoder.finish()
