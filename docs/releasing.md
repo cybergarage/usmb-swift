@@ -14,7 +14,7 @@ Before publishing:
 
 ## 1.1.0 release notes
 
-This backward-compatible feature release introduces bounded Bonjour and IPv4 WS-Discovery Computer browsing. The existing signed SMB 2.1 read-only client behavior and `v1.0.0` tag are retained. QNAP dual discovery was verified on macOS; direct Windows and iOS physical-device WS-Discovery remain to be tested. The discovery API is not server identity or reachability verification. No third-party runtime dependency was added.
+This backward-compatible feature release introduces bounded Bonjour and IPv4 WS-Discovery Computer browsing. The existing signed SMB 2.1 read-only client behavior and `v1.0.0` tag are retained. WS-Discovery against Windows 10, Windows 11 and QNAP, and combined Bonjour/WS-Discovery with QNAP deduplication, were verified on macOS and a physical iPhone. See the [discovery matrix](compatibility.md#physical-device-discovery). The discovery API is not server identity or reachability verification. No third-party runtime dependency was added.
 
 ## Swift Package Index
 
