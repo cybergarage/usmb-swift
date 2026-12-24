@@ -1,6 +1,6 @@
 # Read-only client API
 
-The public read-only client is for a **specific trusted endpoint** only. It cannot independently verify the server's identity using NTLM. It requires explicit endpoint approval and caller-supplied credentials; it does not scan, read OS credentials, persist secrets, or retry with another dialect, guest, or unsigned SMB. Use only a trusted network and a server/share you control or can independently trust. SMB signing does not encrypt file contents.
+The public read-only client is for a **specific trusted endpoint** only. It cannot independently verify the server's identity using NTLM. Its authenticated route requires explicit endpoint approval and caller-supplied credentials; it does not scan, read OS credentials, persist secrets, or retry with another dialect, guest, or unsigned SMB. The separately opted-in credential-free route is explained in [guest access](guest-access.md). Use only a trusted network and a server/share you control or can independently trust. SMB signing does not encrypt file contents.
 
 ```swift
 import USMB
@@ -57,11 +57,13 @@ This API reopens the file at each offset; it is not a snapshot and does not prov
 
 | Operation | Purpose |
 | --- | --- |
-| `connect(to:credentials:)` | Authenticate and connect to an exact trusted disk share |
+| `connect(to:credentials:)` | Authenticate and connect to an exact trusted disk share, signed |
+| `connectGuest(to:)`, `guestShares(host:port:trust:)` | Explicit unsigned credential-free access, local IPv4 only |
+| `access` | Report authenticated/signed, unsigned guest, or unsigned anonymous session |
 | `openDirectory(components:)`, `nextPage(_:maximumBytes:)`, `closeDirectory(_:)` | Enumerate one directory in bounded pages |
 | `fileMetadata(components:)` | Observe file size |
 | `read(components:offset:maximumBytes:)` | Read a bounded byte range |
-| `disconnect()`, `close()` | Graceful signed logout or immediate abort |
+| `disconnect()`, `close()` | Graceful logout using the selected mode, or immediate abort |
 
 Use one operation at a time per client; close the active directory before reading a file. The client is an actor, but does not queue or multiplex concurrent operations. Multiple independent connections require separate clients. See [security](security.md) and [protocol](protocol.md).
 
@@ -71,7 +73,7 @@ The initial stable release defines the source-level public interface of the `USM
 
 | Public API group | Types |
 | --- | --- |
-| Read-only client | `SMB21ReadOnlyClient` and its public nested types, `SMB21ReadOnlyError` |
+| Read-only client | `SMB21ReadOnlyClient` and its public nested types, `SMB21ReadOnlyError`, `SMB21SessionAccess`, `SMB21GuestError` |
 | Transport and probe | `DirectTCP`, `DirectTCPDecoder`, `SMB2Transport`, `SMB2NetworkTransport`, `SMB2Negotiator` |
 | Public wire metadata | `USMBError`, `SMBStatus`, `SMB2Command`, `SMB2Dialect`, `SMB2Capabilities`, `SMB2SecurityMode`, `SMB2Header`, `SMB2NegotiateRequest`, `SMB2Negotiation` |
 | Advanced injected authentication | `SMB2SessionSetupRequest`, `SMB2SessionSetupReply`, `SMB21SigningKey`, `SMB2AuthenticationProvider`, `SMB21SignedSession` |

@@ -9,7 +9,8 @@
 | Authenticated visible disk-share enumeration | Yes, signed SMB 2.1; see [share enumeration](share-enumeration.md) |
 | Optional Windows computer-name metadata | Yes, bounded WS-Transfer; see [metadata constraints](ws-discovery-metadata.md) |
 | Bonjour + IPv4 WS-Discovery computer candidates | Shared `SMBDiscovery` API and `usmbsearch`; verified on macOS and physical iPhone against Windows 10/11 and QNAP; see discovery matrix below |
-| SMB 1 / SMB 2.0.2 / NTLMv1 / guest / unsigned fallback | Not supported |
+| Explicit guest/anonymous SMB 2.1 (unsigned) | Opt-in local IPv4 only; servers must permit credential-free access and not require signing; see [guest access](guest-access.md) |
+| SMB 1 / SMB 2.0.2 / NTLMv1 / unsigned fallback | Not supported |
 | SMB 3.0 / 3.0.2 / 3.1.1 authenticated public API | Not supported |
 | SMB 3.1.1 encryption and protection | Internal experiments and isolated fixtures only |
 | Write, delete, rename, or filesystem mount | Not supported |

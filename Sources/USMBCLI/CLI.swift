@@ -8,16 +8,18 @@ import USMB
 enum CLI {
     private static let usage = """
     Usage:
-      usmb --host HOST --port PORT --share SHARE --trust-endpoint [--credentials-stdin]
+      usmb --host HOST --port PORT --share SHARE --trust-endpoint [--credentials-stdin | --guest]
            [--offset N] [--length N] list|stat|read [-- PATH_COMPONENT...]
-      usmb --host HOST --port PORT --trust-endpoint [--credentials-stdin] shares
+      usmb --host HOST --port PORT --trust-endpoint [--credentials-stdin | --guest] shares
 
-    SMB 2.1 only, signing mandatory, no encryption or independent NTLM server identity.
+    SMB 2.1 only; signing mandatory by default, no encryption or independent NTLM server identity.
+    --guest explicitly selects UNSIGNED, credential-free access on a trusted local IPv4 literal.
+    Guest and anonymous access have no integrity or confidentiality; never automatic fallback.
     --trust-endpoint means you control or independently trust this exact endpoint.
     Enter credentials at no-echo prompts, or provide three UTF-8 stdin lines:
     username, domain (may be empty), password. No credential flags or environment values.
     list: NDJSON entries (empty path means root). stat: JSON size of an existing regular file.
-    shares: NDJSON visible disk shares; authenticated listing only.
+    shares: NDJSON visible disk shares; guest listing only when server permits it.
     read: binary stdout; optional --offset and --length limit the range.
     """
 
@@ -34,6 +36,8 @@ enum CLI {
         let command: Command
         let components: [String]
         let fromStdin: Bool
+        let guest: Bool
+        let guestEndpoint: SMB21ReadOnlyClient.GuestEndpoint?
         let offset: UInt64
         let length: UInt64?
 
@@ -51,7 +55,7 @@ enum CLI {
                 }
                 guard flags.insert(option).inserted else { throw Failure.arguments }
                 switch option {
-                case "--trust-endpoint", "--credentials-stdin":
+                case "--trust-endpoint", "--credentials-stdin", "--guest":
                     continue
                 case "--host", "--port", "--share", "--offset", "--length":
                     guard index < arguments.count, !arguments[index].hasPrefix("--") else { throw Failure.arguments }
@@ -74,6 +78,8 @@ enum CLI {
             self.host = host; self.port = port
             command = selected
             fromStdin = flags.contains("--credentials-stdin")
+            guest = flags.contains("--guest")
+            guard !guest || !fromStdin else { throw Failure.arguments }
             if let rawOffset = values["--offset"] {
                 guard selected == .read, let offset = UInt64(rawOffset) else { throw Failure.arguments }
                 self.offset = offset
@@ -86,12 +92,25 @@ enum CLI {
             if selected == .shares {
                 guard values["--share"] == nil, components.isEmpty else { throw Failure.arguments }
                 endpoint = nil
-                // Validate the server before prompting for secrets.
-                _ = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: "IPC$", trust: .callerTrustsThisEndpoint)
+                guestEndpoint = nil
+                // Validate the server before prompting for secrets or connecting.
+                if guest {
+                    _ = try SMB21ReadOnlyClient.GuestEndpoint(host: host, port: port, share: "IPC$",
+                                                             trust: .callerAcceptsUnsignedUnauthenticatedLocalEndpoint)
+                } else {
+                    _ = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: "IPC$", trust: .callerTrustsThisEndpoint)
+                }
             } else {
                 guard let share = values["--share"] else { throw Failure.arguments }
-                endpoint = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: share,
-                                                           trust: .callerTrustsThisEndpoint)
+                if guest {
+                    endpoint = nil
+                    guestEndpoint = try SMB21ReadOnlyClient.GuestEndpoint(host: host, port: port, share: share,
+                                                                         trust: .callerAcceptsUnsignedUnauthenticatedLocalEndpoint)
+                } else {
+                    guestEndpoint = nil
+                    endpoint = try SMB21ReadOnlyClient.Endpoint(host: host, port: port, share: share,
+                                                               trust: .callerTrustsThisEndpoint)
+                }
             }
         }
     }
@@ -115,20 +134,37 @@ enum CLI {
             do { try output(Data((usage + "\n").utf8)) } catch { exit(1) }
             return
         }
+        var guestRequested = false
         do {
             let options = try Arguments(arguments)
-            let credentials = try credentials(options)
+            guestRequested = options.guest
+            if options.guest {
+                try FileHandle.standardError.write(contentsOf: Data("usmb: Guest mode: unsigned, unauthenticated, unencrypted connection.\n".utf8))
+            }
             if options.command == .shares {
-                let shares = try await SMB21ReadOnlyClient.shares(host: options.host, port: options.port,
-                                                                trust: .callerTrustsThisEndpoint, credentials: credentials)
+                let shares: [SMBListedShare]
+                if options.guest {
+                    let listing = try await SMB21ReadOnlyClient.guestShares(host: options.host, port: options.port,
+                                                                          trust: .callerAcceptsUnsignedUnauthenticatedLocalEndpoint)
+                    shares = listing.shares
+                    try guestAccess(listing.access)
+                } else {
+                    shares = try await SMB21ReadOnlyClient.shares(host: options.host, port: options.port,
+                                                                 trust: .callerTrustsThisEndpoint, credentials: credentials(options))
+                }
                 let encoder = JSONEncoder()
                 encoder.outputFormatting = [.sortedKeys]
                 for share in shares { try output(encoder.encode(share) + Data([10])) }
                 return
             }
-            guard let endpoint = options.endpoint else { throw Failure.arguments }
-            let client = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
+            let client: SMB21ReadOnlyClient
+            if let endpoint = options.guestEndpoint {
+                client = try await SMB21ReadOnlyClient.connectGuest(to: endpoint)
+            } else if let endpoint = options.endpoint {
+                client = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials(options))
+            } else { throw Failure.arguments }
             do {
+                if options.guest { try guestAccess(client.access) }
                 try await run(options, on: client)
                 try await client.disconnect()
             } catch {
@@ -146,6 +182,12 @@ enum CLI {
             case Failure.arguments, SMB21ReadOnlyError.invalidEndpoint, SMB21ReadOnlyError.invalidPath,
                  SMB21ReadOnlyError.invalidRange:
                 code = 2; message = "Invalid options, endpoint, path, or range. See --help."
+            case SMB21GuestError.invalidLocalIPv4:
+                code = 2; message = "Guest mode requires a trusted local IPv4 literal."
+            case SMB21GuestError.signingRequired:
+                code = 1; message = "Guest mode rejected: server requires signing."
+            case SMB21GuestError.unexpectedAuthentication:
+                code = 1; message = "Server did not establish an explicit guest or anonymous session."
             case Failure.credentials, SMB21ReadOnlyError.invalidCredentials:
                 code = 2; message = "Could not read valid credentials."
             case Failure.changedOrTruncated:
@@ -169,11 +211,21 @@ enum CLI {
             case USMBError.serverStatus(let status):
                 code = 1; message = String(format: "SMB request rejected (0x%08x).", status.rawValue)
             default:
-                code = 1; message = "The signed SMB 2.1 operation did not complete."
+                code = 1; message = guestRequested ? "The unsigned guest SMB 2.1 operation did not complete." : "The signed SMB 2.1 operation did not complete."
             }
             try? FileHandle.standardError.write(contentsOf: Data(("usmb: " + message + "\n").utf8))
             exit(code)
         }
+    }
+
+    private static func guestAccess(_ access: SMB21SessionAccess) throws {
+        let label: String
+        switch access {
+        case .unsignedGuest: label = "guest"
+        case .unsignedAnonymous: label = "anonymous (null)"
+        case .signedAuthenticated: throw SMB21GuestError.unexpectedAuthentication
+        }
+        try FileHandle.standardError.write(contentsOf: Data(("usmb: Server declared an unsigned " + label + " session.\n").utf8))
     }
 
     private static func credentials(_ options: Arguments) throws -> SMB21ReadOnlyClient.Credentials {

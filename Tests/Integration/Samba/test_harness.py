@@ -20,6 +20,18 @@ class HarnessTest(unittest.TestCase):
             self.assertIn(f"server smb encrypt = {'required' if protection == 'encrypt' else 'off'}", cfg)
         self.assertNotIn(("SMB2_10", "encrypt"), harness.CASES)
 
+    def test_explicit_guest_fixture_does_not_change_default_policy(self):
+        guest = harness.config("SMB2_10", "sign", guest_fixture=True)
+        self.assertIn("server signing = auto", guest)
+        self.assertIn("[public-photos]", guest)
+        self.assertIn("guest only = yes", guest)
+        self.assertIn("valid users = fixture", guest)
+        ordinary = harness.config("SMB2_10", "sign")
+        self.assertIn("server signing = mandatory", ordinary)
+        self.assertNotIn("guest ok = yes", ordinary)
+        with self.assertRaises(ValueError):
+            harness.config("SMB3_11", "encrypt", guest_fixture=True)
+
     def test_archive_contains_only_generated_files_and_private_password(self):
         with tarfile.open(fileobj=io.BytesIO(harness.bundle("SMB3_11", "encrypt", b"fake\n"))) as tar:
             self.assertEqual(set(tar.getnames()), {

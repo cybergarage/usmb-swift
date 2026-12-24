@@ -37,7 +37,7 @@ struct SMB2TreeConnectRequest {
     let path: SMB2SharePath
     let supportsMultiCredit: Bool
 
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         guard messageID > 0, sessionID > 0 else { throw SMB2TreeWireError.invalidIdentifier }
         var writer = WireWriter(data: SMB2Header.synchronousRequest(command: .treeConnect,
             messageID: messageID, sessionID: sessionID, creditCharge: supportsMultiCredit ? 1 : 0))
@@ -55,12 +55,12 @@ struct SMB2TreeConnectReply: Sendable {
     let capabilities: UInt32
     let maximalAccess: UInt32
 
-    init(decoding packet: Data, request: SMB2TreeConnectRequest, using key: SMB21SigningKey, expectedType: UInt8 = 1) throws {
+    init(decoding packet: Data, request: SMB2TreeConnectRequest, using key: any SMB21WireProtection, expectedType: UInt8 = 1) throws {
         let header = try SMB2Header(decoding: packet)
         guard header.command == .treeConnect, header.messageID == request.messageID,
               header.sessionID == request.sessionID, header.nextCommand == 0
         else { throw USMBError.correlationMismatch }
-        guard header.flags == 9 else { throw USMBError.invalidSignature }
+        guard header.flags == key.responseFlags else { throw USMBError.invalidSignature }
         try key.verify(packet)
         guard header.status == .success else { throw USMBError.serverStatus(header.status) }
         let bytes = WireReader(packet)
@@ -83,7 +83,7 @@ struct SMB2TreeDisconnectRequest {
     let treeID: UInt32
     let supportsMultiCredit: Bool
 
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         guard messageID > 0, sessionID > 0, treeID > 0 else { throw SMB2TreeWireError.invalidIdentifier }
         var header = SMB2Header.synchronousRequest(command: .treeDisconnect,
             messageID: messageID, sessionID: sessionID, creditCharge: supportsMultiCredit ? 1 : 0)
@@ -94,11 +94,11 @@ struct SMB2TreeDisconnectRequest {
         return try key.sign(writer.data)
     }
 
-    func verifyReply(_ packet: Data, using key: SMB21SigningKey) throws -> UInt16 {
+    func verifyReply(_ packet: Data, using key: any SMB21WireProtection) throws -> UInt16 {
         let header = try SMB2Header(decoding: packet)
         guard header.command == .treeDisconnect, header.messageID == messageID, header.treeID == treeID,
               header.sessionID == sessionID, header.nextCommand == 0 else { throw USMBError.correlationMismatch }
-        guard header.flags == 9 else { throw USMBError.invalidSignature }
+        guard header.flags == key.responseFlags else { throw USMBError.invalidSignature }
         try key.verify(packet)
         guard header.status == .success else { throw USMBError.serverStatus(header.status) }
         let bytes = WireReader(packet)

@@ -14,6 +14,7 @@ A lightweight, Apple-native SMB client for Swift. uSMB (micro SMB) is designed f
 
 - Signed SMB 2.1 sessions with NTLMv2 authentication to an explicitly trusted endpoint.
 - Authenticated visible disk-share enumeration, read-only directory pagination, file metadata and bounded range reads.
+- Explicit opt-in guest/anonymous read-only SMB 2.1 for compatible local IPv4 servers; unsigned and unencrypted, never a fallback from authenticated access.
 - Swift concurrency (async/await), explicit cancellation and fail-closed protocol handling.
 - `usmb`: macOS share listing, file listing, metadata and binary file reads.
 - `usmbsearch`: macOS parallel Bonjour and WS-Discovery browsing (Windows-compatible computer candidates, with optional computer-name metadata).
@@ -28,7 +29,7 @@ SMB 3.1.1 support is experimental and internal; the public authenticated client 
 | --- | --- |
 | Swift | 6.0 or later |
 | Platforms | iOS 17+ / macOS 14+ (CLI on macOS) |
-| Network | Trusted SMB endpoint supporting SMB 2.1, NTLMv2 and signing |
+| Network | Trusted SMB endpoint supporting SMB 2.1; NTLMv2/signing required by the default authenticated route |
 | Runtime dependencies | Apple platform APIs only |
 
 ## Install
@@ -71,9 +72,11 @@ Select a server you independently trust. Credentials must be supplied by the cal
 swift run usmbsearch
 swift run usmb --host files.example.test --port 445 --trust-endpoint shares
 swift run usmb --host files.example.test --port 445 --share photos --trust-endpoint list
+# Explicit guest opt-in: local IPv4 only, no credentials, unsigned traffic
+swift run usmb --host 192.168.1.10 --port 445 --trust-endpoint --guest shares
 ```
 
-`usmbsearch` browses Bonjour and IPv4 WS-Discovery; it does not authenticate. `usmb` prompts for credentials without echo. See the [command reference](docs/commands.md).
+`usmbsearch` browses Bonjour and IPv4 WS-Discovery; it does not authenticate. `usmb` prompts for credentials without echo by default; `--guest` never prompts or transmits credentials. See the [command reference](docs/commands.md).
 
 ## API stability
 
@@ -86,7 +89,8 @@ The first stable release targets the signed SMB 2.1 read-only client and its doc
 | [Getting started](docs/getting-started.md) | Install and integrate in iOS/macOS |
 | [Client API](docs/api.md) | Directory and file operations, lifecycle, range reads |
 | [Commands](docs/commands.md) | usmb and usmbsearch |
-| [Share enumeration](docs/share-enumeration.md) | Authenticated visible disk-share listing |
+| [Share enumeration](docs/share-enumeration.md) | Visible disk-share listing |
+| [Guest access](docs/guest-access.md) | Explicit unsigned, credential-free local access and limitations |
 | [WS-Discovery metadata](docs/ws-discovery-metadata.md) | Optional Windows computer names and constraints |
 | [Architecture](docs/architecture.md) | Protocol layers and Apple framework dependencies |
 | [Protocol](docs/protocol.md) | SMB2/NTLM implementation, standards and SMB3 experiments |

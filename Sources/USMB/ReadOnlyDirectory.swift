@@ -28,7 +28,7 @@ struct SMB2QueryDirectory: Sendable {
     let restart: Bool
     let maximumBytes: Int
 
-    func encode(using key: SMB21SigningKey) throws -> Data {
+    func encode(using key: any SMB21WireProtection) throws -> Data {
         try key.sign(encodeForEncryption())
     }
 
@@ -49,7 +49,7 @@ struct SMB2QueryDirectory: Sendable {
         return wire.data
     }
 
-    func decode(_ packet: Data, using key: SMB21SigningKey) throws -> SMB2DirectoryPage {
+    func decode(_ packet: Data, using key: any SMB21WireProtection) throws -> SMB2DirectoryPage {
         try decodeVerified(packet, header: exchange.verified(packet, command: .queryDirectory, key: key))
     }
 

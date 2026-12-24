@@ -2,6 +2,12 @@
 
 All notable releases will be recorded here.
 
+## 1.2.1 — explicit guest access (candidate)
+
+- Add explicit credential-free SMB 2.1 local IPv4 guest/anonymous read-only access, including visible share enumeration when permitted, directory listing, metadata and bounded reads.
+- Preserve the default mandatory-signed authenticated route; no unsigned, anonymous or dialect fallback. Reject signing-required servers, unexpected session flags and non-local endpoints in guest mode.
+- macOS CLI `--guest` uses no credentials and warns that the connection is unsigned and unencrypted. Existing tags and dependencies are unchanged.
+
 ## 1.2.0 — computer names and share discovery
 
 - Optional Windows computer-name enrichment via bounded, same-sender WS-Transfer metadata; Bonjour names remain preferred and IP addresses remain available when metadata is absent.

@@ -1,13 +1,15 @@
 #if canImport(CryptoKit)
 import Foundation
 
-/// A validated SMB 2.1 session over one transport. Only signed LOGOFF is
-/// currently exposed; share and file operations are not yet implemented.
+/// Public establishment is a validated signed SMB 2.1 session over a fresh transport.
+/// The private session engine is also used by the separately opted-in guest client.
+/// Disk and enumeration operations are exposed only through the read-only facade.
 public actor SMB21SignedSession {
     public nonisolated let negotiation: SMB2Negotiation
     public nonisolated let sessionID: UInt64
     private let transport: any SMB2Transport
-    private let key: SMB21SigningKey
+    private let key: any SMB21WireProtection
+    nonisolated let access: SMB21SessionAccess
     private let restrictedShare: SMB2SharePath?
     private var nextMessageID: UInt64
     private var remainingCredits: Int
@@ -42,12 +44,13 @@ public actor SMB21SignedSession {
     private var state = State.open
 
     private init(negotiation: SMB2Negotiation, sessionID: UInt64, transport: any SMB2Transport,
-                 key: SMB21SigningKey, nextMessageID: UInt64, remainingCredits: Int,
-                 restrictedShare: SMB2SharePath?) {
+                 key: any SMB21WireProtection, nextMessageID: UInt64, remainingCredits: Int,
+                 restrictedShare: SMB2SharePath?, access: SMB21SessionAccess = .signedAuthenticated) {
         self.negotiation = negotiation
         self.sessionID = sessionID
         self.transport = transport
         self.key = key
+        self.access = access
         self.restrictedShare = restrictedShare
         self.nextMessageID = nextMessageID
         self.remainingCredits = remainingCredits
@@ -146,6 +149,67 @@ public actor SMB21SignedSession {
         } catch {
             await transport.close()
             if !discarded { await discard() }
+            throw error
+        }
+    }
+
+    /// Fresh credential-free negotiation. Never invoked by signed authentication or on failure.
+    #if canImport(Network)
+    static func connectGuest(to endpoint: ExplicitNTLMEndpoint) async throws -> SMB21SignedSession {
+        guard GuestIPv4.isAllowed(endpoint.path.server) else { throw SMB21GuestError.invalidLocalIPv4 }
+        try Task.checkCancellation()
+        let transport = try SMB2NetworkTransport(host: endpoint.path.server, port: endpoint.port)
+        return try await establishGuest(over: transport, restrictedShare: endpoint.path)
+    }
+    #endif
+
+    static func establishGuest(over transport: any SMB2Transport, restrictedShare: SMB2SharePath,
+                               clientID: UUID = UUID()) async throws -> SMB21SignedSession {
+        do {
+            try Task.checkCancellation()
+            let negotiated = try SMB2Negotiation(decoding: await transport.exchange(
+                SMB2NegotiateRequest(clientID: clientID).encode(requireSigning: false)), messageID: 0)
+            guard !negotiated.securityMode.contains(.signingRequired) else { throw SMB21GuestError.signingRequired }
+            try SPNEGO.requireNTLM(inOffer: negotiated.securityBlob)
+            let key = SMB21GuestWireProtection()
+            var credits = Int(negotiated.creditsGranted)
+            let multi = negotiated.capabilities.contains(.largeMTU)
+            let first = try SMB2SessionSetupRequest(messageID: 1,
+                token: SPNEGO.initial(mechanismToken: NTLMAnonymousMessage.negotiate()),
+                supportsMultiCredit: multi, requireSigning: false)
+            try Task.checkCancellation()
+            let challengePacket = try await transport.exchange(first.encode())
+            let challenge = try SMB2SessionSetupReply(decoding: challengePacket, request: first, allowEncryptedSuccess: false)
+            guard challenge.header.status == .moreProcessingRequired, challenge.header.flags == 1 else {
+                throw SMB21GuestError.unexpectedAuthentication
+            }
+            try key.verify(challengePacket)
+            credits = credits - 1 + Int(challenge.header.credits)
+            guard credits > 0 else { throw USMBError.creditExhausted }
+            let anonymous = try NTLMAnonymousMessage.authenticate(challenge: SPNEGO.challenge(from: challenge.token))
+            let second = try SMB2SessionSetupRequest(messageID: 2, sessionID: challenge.header.sessionID,
+                token: SPNEGO.anonymousResponse(mechanismToken: anonymous),
+                supportsMultiCredit: multi, requireSigning: false)
+            try Task.checkCancellation()
+            let finalPacket = try await transport.exchange(second.encode())
+            try Task.checkCancellation()
+            let final = try SMB2SessionSetupReply(decoding: finalPacket, request: second,
+                                                  allowEncryptedSuccess: false, allowGuestSuccess: true)
+            guard final.header.status == .success, final.header.flags == 1 else { throw SMB21GuestError.unexpectedAuthentication }
+            try key.verify(finalPacket)
+            let access: SMB21SessionAccess
+            switch final.sessionFlags {
+            case 1: access = .unsignedGuest
+            case 2: access = .unsignedAnonymous
+            default: throw SMB21GuestError.unexpectedAuthentication
+            }
+            try SPNEGO.requireAnonymousComplete(final.token)
+            credits = credits - 1 + Int(final.header.credits)
+            return SMB21SignedSession(negotiation: negotiated, sessionID: final.header.sessionID,
+                                      transport: transport, key: key, nextMessageID: 3,
+                                      remainingCredits: credits, restrictedShare: restrictedShare, access: access)
+        } catch {
+            await transport.close()
             throw error
         }
     }
@@ -478,7 +542,7 @@ public actor SMB21SignedSession {
         guard state == expected else { throw USMBError.transportClosed }
     }
 
-    /// Send and verify LOGOFF, then close even when the exchange fails.
+    /// Send and validate LOGOFF using the session protection, then close even on error.
     public func logoff() async throws {
         try requireIdle()
         state = .loggingOff
@@ -495,7 +559,7 @@ public actor SMB21SignedSession {
             guard header.command == .logoff, header.messageID == id,
                   header.sessionID == sessionID, header.treeID == 0, header.nextCommand == 0
             else { throw USMBError.correlationMismatch }
-            guard header.flags == 9 else { throw USMBError.invalidSignature }
+            guard header.flags == key.responseFlags else { throw USMBError.invalidSignature }
             try key.verify(packet)
             guard header.status == .success else { throw USMBError.serverStatus(header.status) }
             let bytes = WireReader(packet)
