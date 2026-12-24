@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import Foundation
+import CryptoKit
 import XCTest
 @testable import USMB
 
@@ -54,16 +55,54 @@ final class ExplicitNTLMProviderTests: XCTestCase {
     }
 
     func testRejectsIncorrectReciprocalMICAndReleasesState() async throws {
-        let provider = ExplicitNTLMProvider(credentials: try credentials())
-        _ = try await provider.step(serverToken: offer())
-        _ = try await provider.step(serverToken: challenge())
-        let invalid = response(1, fields: wrap(0xa1, oid) + wrap(0xa3, wrap(4, Data(repeating: 0, count: 16))))
-        do { _ = try await provider.step(serverToken: invalid); XCTFail("accepted invalid MIC") }
-        catch { XCTAssertTrue(error is NTLMMechListMIC.ValidationError) }
-        do { _ = try await provider.completedSessionKey(); XCTFail("retained key after failed MIC") }
-        catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
-        do { _ = try await provider.step(serverToken: response(0)); XCTFail("continued after failed MIC") }
-        catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
+        for mechanism in [Data(), wrap(0xa1, oid)] {
+            let provider = ExplicitNTLMProvider(credentials: try credentials())
+            _ = try await provider.step(serverToken: offer())
+            _ = try await provider.step(serverToken: challenge())
+            let invalid = response(0, fields: mechanism + wrap(0xa3, wrap(4, Data(repeating: 0, count: 16))))
+            do { _ = try await provider.step(serverToken: invalid); XCTFail("accepted invalid MIC") }
+            catch { XCTAssertTrue(error is NTLMMechListMIC.ValidationError) }
+            do { _ = try await provider.completedSessionKey(); XCTFail("retained key after failed MIC") }
+            catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
+            do { _ = try await provider.step(serverToken: response(0)); XCTFail("continued after failed MIC") }
+            catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
+        }
+    }
+
+    func testVerifiedMutualMICIsRequiredBeforeExportingKey() async throws {
+        for valid in [true, false] {
+            let provider = ExplicitNTLMProvider(credentials: try credentials())
+            _ = try await provider.step(serverToken: offer())
+            let outgoing = try await provider.step(serverToken: challenge())
+            let token = try XCTUnwrap(outgoing)
+            let start = try XCTUnwrap(token.range(of: NTLMNegotiateMessage.signature)?.lowerBound)
+            let writer = WireReader(Data(token[start...]))
+            let ntOffset = Int(writer.le(24, as: UInt32.self))
+            let nonce = writer.data.subdata(in: (ntOffset + 32)..<(ntOffset + 40))
+            let expected = try NTLMAuthenticateMessage.encode(
+                negotiate: NTLMNegotiateMessage.encode(), challenge: NTLMServerChallenge(decoding: syntheticChallenge),
+                user: account, domain: "SYNTHETIC", password: password, clientChallenge: nonce, timestamp: 0)
+            let key = expected.sessionBaseKey
+            XCTAssertEqual(token, try SPNEGO.response(mechanismToken: expected.token, mic: NTLMMechListMIC.clientResponse(key)))
+            do { _ = try await provider.completedSessionKey(); XCTFail("exported before peer MIC") }
+            catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
+            let label = Data("session key to server-to-client signing key magic constant\0".utf8)
+            let signingKey = SymmetricKey(data: Data(Insecure.MD5.hash(data: key + label)))
+            let sequence = Data(repeating: 0, count: 4)
+            let checksum = HMAC<Insecure.MD5>.authenticationCode(for: sequence + SPNEGO.ntlmMechanismList, using: signingKey)
+            let mic = Data([1, 0, 0, 0]) + Data(checksum.prefix(8)) + sequence
+            if valid {
+                let reply = try await provider.step(serverToken: response(0, fields: wrap(0xa3, wrap(4, mic))))
+                XCTAssertNil(reply)
+                let exported = try await provider.completedSessionKey()
+                XCTAssertEqual(exported, key)
+            } else {
+                do { _ = try await provider.step(serverToken: response(0)); XCTFail("accepted missing peer MIC") }
+                catch { XCTAssertEqual(error as? ExplicitNTLMError, .spnegoCompletion(.malformedToken)) }
+                do { _ = try await provider.completedSessionKey(); XCTFail("exported after failure") }
+                catch { XCTAssertEqual(error as? ExplicitNTLMError, .wrongState) }
+            }
+        }
     }
 
     func testCannotContinueAfterCancellationOrDiscard() async throws {
