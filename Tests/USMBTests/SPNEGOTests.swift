@@ -16,9 +16,11 @@ final class SPNEGOTests: XCTestCase {
         let mechanism = Data([1, 2])
         let initWire = try SPNEGO.initial(mechanismToken: mechanism)
         XCTAssertEqual(initWire, offer(oid, hints: wrap(0xa2, wrap(4, mechanism))))
-        XCTAssertEqual(try SPNEGO.response(mechanismToken: mechanism), Data([0xa1, 8, 0x30, 6, 0xa2, 4, 4, 2, 1, 2]))
+        let mic = Data(repeating: 7, count: 16)
+        XCTAssertEqual(try SPNEGO.response(mechanismToken: mechanism, mic: mic),
+                       wrap(0xa1, sequence(wrap(0xa2, wrap(4, mechanism)) + wrap(0xa3, wrap(4, mic)))))
         XCTAssertGreaterThan(try SPNEGO.initial(mechanismToken: Data(repeating: 1, count: 300)).count, 300)
-        XCTAssertThrowsError(try SPNEGO.response(mechanismToken: Data()))
+        XCTAssertThrowsError(try SPNEGO.response(mechanismToken: Data(), mic: mic))
     }
 
     func testOfferAndChallengeAreRestricted() throws {
@@ -36,21 +38,19 @@ final class SPNEGOTests: XCTestCase {
         let mic = Data(repeating: 7, count: 16)
         let micField = wrap(0xa3, wrap(4, mic))
         XCTAssertEqual(SPNEGO.ntlmMechanismList, sequence(oid))
-        XCTAssertEqual(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa1, oid) + micField)), mic)
-        XCTAssertEqual(try SPNEGO.micResponse(mic), wrap(0xa1, sequence(micField)))
-        try SPNEGO.requireComplete(response(0, fields: wrap(0xa1, oid)))
-        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(0, fields: micField)))
-        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa1, Data([6, 2, 0x2a, 3])) + micField)))
-        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa3, wrap(4, Data([1]))))))
-        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: wrap(0xa2, wrap(4, Data([1]))) + micField)))
-        XCTAssertThrowsError(try SPNEGO.acceptIncompleteMIC(response(1, fields: micField + micField)))
-    }
-
-    func testFinalAndNoncanonicalLengths() throws {
-        try SPNEGO.requireComplete(response(0))
-        XCTAssertThrowsError(try SPNEGO.requireComplete(response(2)))
-        XCTAssertThrowsError(try SPNEGO.requireComplete(response(0, fields: wrap(0xa3, wrap(4, Data([1]))))))
-        XCTAssertThrowsError(try SPNEGO.requireComplete(Data([0xa1, 0x81, 7, 0x30, 5, 0xa0, 3, 0x0a, 1, 0])))
-        XCTAssertThrowsError(try SPNEGO.requireComplete(Data([0xa1, 0x80, 0x30, 5, 0xa0, 3, 0x0a, 1, 0, 0, 0])))
+        XCTAssertEqual(try SPNEGO.acceptCompleteMIC(response(0, fields: micField)), mic)
+        XCTAssertEqual(try SPNEGO.acceptCompleteMIC(response(0, fields: wrap(0xa1, oid) + micField)), mic)
+        for state: UInt8 in [1, 2, 3] {
+            XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(state, fields: micField)))
+        }
+        XCTAssertThrowsError(try SPNEGO.response(mechanismToken: Data([1]), mic: Data([1])))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0)))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0, fields: wrap(0xa1, Data([6, 2, 0x2a, 3])) + micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0, fields: wrap(0xa3, wrap(4, Data([1]))))))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0, fields: wrap(0xa2, wrap(4, Data([1]))) + micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0, fields: micField + micField)))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(response(0, fields: micField) + Data([0])))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(Data([0xa1, 0x81, 7, 0x30, 5, 0xa0, 3, 0x0a, 1, 0])))
+        XCTAssertThrowsError(try SPNEGO.acceptCompleteMIC(Data([0xa1, 0x80, 0x30, 5, 0xa0, 3, 0x0a, 1, 0, 0, 0])))
     }
 }
