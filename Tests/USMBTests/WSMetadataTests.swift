@@ -39,13 +39,16 @@ final class WSMetadataTests: XCTestCase {
     }
     func testLiteralEndpointValidation() {
         let malformed = ["http://192.0.2.11:5357/\(uuid)", "https://\(sender):5357/\(uuid)",
-                         "http://\(sender):80/\(uuid)", "http://\(sender):5357/other", url + "?q=1", url + "#x", url + "/",
+                         "http://\(sender):80/\(uuid)", "http://\(sender):5357/other", url + "?q=1", url + "#x", url + "//", url + "/other",
                          "http://user@\(sender):5357/\(uuid)", "http://\(sender):5357/../\(uuid)", "http://example.test:5357/\(uuid)",
                          "http://192.000.2.10:5357/\(uuid)", "http://\(sender):5357/%31\(uuid.dropFirst())"]
         for value in malformed { XCTAssertNil(WSMetadataTarget(sender: sender, hint: .init(endpoint: endpoint, xaddrs: value)), value) }
         XCTAssertNil(WSMetadataTarget(sender: sender, hint: .init(endpoint: "urn:uuid:invalid", xaddrs: url)))
         XCTAssertEqual(WSMetadataTarget(sender: sender, hint: .init(endpoint: endpoint, xaddrs: malformed[0] + " " + url)), target)
         XCTAssertNil(WSMetadataTarget(sender: sender, hint: .init(endpoint: endpoint, xaddrs: url + " " + malformed[1])))
+        let windowsTarget = WSMetadataTarget(sender: sender, hint: .init(endpoint: endpoint, xaddrs: url + "/"))
+        XCTAssertEqual(windowsTarget?.path, "/" + uuid + "/")
+        XCTAssertTrue(String(decoding: WSMetadataRequest(target: windowsTarget!).http, as: UTF8.self).hasPrefix("POST /" + uuid + "/ HTTP/1.1"))
     }
     func testRequestAndCorrelatedComputerNameOnly() {
         let request = WSMetadataRequest(target: target)

@@ -40,7 +40,10 @@ struct WSMetadataTarget: Sendable, Hashable {
         // encodings, query/fragment and alternate transport/port. At most one target.
         for address in addresses where address.hasPrefix(prefix) {
             let suffix = String(address.dropFirst(prefix.count))
-            if Self.uuid(suffix) == expected {
+            // Windows 10/11 advertise a single trailing slash after their
+            // UUID. Preserve that exact path, never normalize or follow it.
+            let uuidPath = suffix.hasSuffix("/") ? String(suffix.dropLast()) : suffix
+            if Self.uuid(uuidPath) == expected {
                 host = sender; endpoint = hint.endpoint; path = "/" + suffix; return
             }
         }
