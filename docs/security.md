@@ -13,7 +13,7 @@
 - Credentials are supplied by the caller for one connection, not read from ambient credentials or stored by the package. Do not log user names, passwords, tokens, keys or file paths. Redacted descriptions do not guarantee erasure of all in-memory Swift copies.
 - There are no write, create, delete, rename or truncate operations in the high-level API. Existing regular files only; traversal/alternate-stream components are rejected. Server-side permissions still matter.
 - The authenticated route fails closed on invalid signatures. Both routes close on correlation failures, timeout, transport loss and canceled operations; the guest route validates only structure/correlation and zero signature fields, not cryptographic integrity. Reconnect only by explicit application action.
-- File ranges are bounded; repeated range reads reopen a file and do not create a snapshot. Check observed sizes and enforce application resource/time limits.
+- File ranges are bounded; path-based range reads reopen a file. The persistent read-only API holds one server handle open for multiple ranges, with immutable size-at-open metadata rather than a snapshot. Neither protects against concurrent file changes. Check observed sizes, treat unexpected EOF as a possible change, and enforce application resource/time limits. Cancel or close the client on terminal failure.
 
 ## Cryptography and dependencies
 

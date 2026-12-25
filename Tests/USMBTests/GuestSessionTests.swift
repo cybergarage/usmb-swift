@@ -118,6 +118,53 @@ final class GuestSessionTests: XCTestCase {
         }
     }
 
+    func testGuestPersistentFileUsesUnsignedReadOnlyRanges() async throws {
+        var opened = header(.create, 4, tree: 29)
+        opened.put(UInt16(89)); opened.put(UInt16(0)); opened.put(UInt32(1))
+        for _ in 0..<5 { opened.put(UInt64(0)) }
+        opened.put(UInt64(6)); opened.put(UInt32(0)); opened.put(UInt32(0))
+        opened.put(UInt64(21)); opened.put(UInt64(22)); opened.put(UInt32(0)); opened.put(UInt32(0))
+        func reply(_ id: UInt64, bytes: Data) -> Data {
+            var w = header(.read, id, tree: 29)
+            w.put(UInt16(17)); w.put(UInt8(80)); w.put(UInt8(0))
+            w.put(UInt32(bytes.count)); w.put(UInt64(0)); w.data.append(bytes)
+            return w.data
+        }
+        var closed = header(.close, 7, tree: 29)
+        closed.put(UInt16(60)); closed.data.append(Data(repeating: 0, count: 58))
+        let transport = GuestFixture([negotiate(), setup(1, flags: 0), setup(2, flags: 1),
+                                      tree(.treeConnect, 3), opened.data,
+                                      reply(5, bytes: Data([4, 5])), reply(6, bytes: Data([1, 2])),
+                                      closed.data, tree(.treeDisconnect, 8), tree(.logoff, 9)])
+        let share = try SMB2SharePath(server: "127.0.0.1", share: "photos")
+        let session = try await SMB21SignedSession.establishGuest(over: transport, restrictedShare: share)
+        let disk = try await session.connectDisk(share)
+        let client = SMB21ReadOnlyClient(session: session, tree: disk)
+        XCTAssertEqual(client.access, .unsignedGuest)
+        let file = try await client.openFile(components: ["sample.bin"])
+        XCTAssertEqual(file.size, 6)
+        let first = try await client.read(file, offset: 4, maximumBytes: 2)
+        let second = try await client.read(file, offset: 1, maximumBytes: 2)
+        XCTAssertEqual(first.data, Data([4, 5]))
+        XCTAssertEqual(second.data, Data([1, 2]))
+        XCTAssertEqual(second.fileSizeAtOpen, 6)
+        try await client.closeFile(file)
+        try await client.disconnect()
+        let requests = await transport.requests
+        XCTAssertEqual(try requests.map { try SMB2Header(decoding: $0).command },
+                       [.negotiate, .sessionSetup, .sessionSetup, .treeConnect, .create,
+                        .read, .read, .close, .treeDisconnect, .logoff])
+        for packet in requests {
+            XCTAssertEqual(try SMB2Header(decoding: packet).flags, 0)
+            XCTAssertTrue(packet[48..<64].allSatisfy { $0 == 0 })
+        }
+        XCTAssertEqual(WireReader(requests[4]).le(88, as: UInt32.self), 0x81)
+        XCTAssertEqual(WireReader(requests[4]).le(100, as: UInt32.self), 1)
+        XCTAssertEqual(requests[5...6].map { WireReader($0).le(72, as: UInt64.self) }, [4, 1])
+        let didClose = await transport.closed
+        XCTAssertTrue(didClose)
+    }
+
     func testGuestUnsignedReplyCorrelationAndNoWrites() throws {
         let key = SMB21GuestWireProtection()
         let exchange = SMB2ReadExchange(messageID: 5, sessionID: 17, treeID: 29, supportsMultiCredit: false)

@@ -13,7 +13,7 @@ A lightweight, Apple-native SMB client for Swift. uSMB (micro SMB) is designed f
 ## Features
 
 - Signed SMB 2.1 sessions with NTLMv2 authentication to an explicitly trusted endpoint.
-- Authenticated visible disk-share enumeration, read-only directory pagination, file metadata and bounded range reads.
+- Authenticated visible disk-share enumeration, read-only directory pagination, file metadata and bounded range reads (including persistent file handles for sequential and random access).
 - Explicit opt-in guest/anonymous read-only SMB 2.1 for compatible local IPv4 servers; unsigned and unencrypted, never a fallback from authenticated access.
 - Swift concurrency (async/await), explicit cancellation and fail-closed protocol handling.
 - `usmb`: macOS share listing, file listing, metadata and binary file reads.

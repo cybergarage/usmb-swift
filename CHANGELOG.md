@@ -2,6 +2,10 @@
 
 All notable releases will be recorded here.
 
+## Unreleased
+
+- Add a public persistent read-only file handle API for sequential ranges and seeking without re-opening each range. Existing path-based file calls remain unchanged. No new dependencies, write access, protocol or trust fallback.
+
 ## 1.2.1 — explicit guest access
 
 - Add explicit credential-free SMB 2.1 local IPv4 guest/anonymous read-only access, including visible share enumeration when permitted, directory listing, metadata and bounded reads.

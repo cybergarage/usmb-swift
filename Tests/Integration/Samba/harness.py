@@ -435,6 +435,11 @@ def run(dialect, protection, port, timeout, hold, swift_probe=False, swift_auth=
             verify_cli(port, password)
         if swift_guest:
             verify_guest_cli(container, port, password, signing_required=guest_required)
+            if not guest_required:
+                env = os.environ.copy()
+                env["USMB_TEST_GUEST_LOOPBACK_PORT"] = str(port)
+                subprocess.run(("swift", "test", "--filter", "SMB2LiveGuestFileTests"),
+                               cwd=Path(__file__).resolve().parents[3], env=env, check=True, timeout=180)
         if hold:
             print(f"Endpoint 127.0.0.1:{port}; share fixtures; user WORKGROUP\\\\fixture.")
             print(f"Retrieve the disposable password locally: docker exec {name} cat /usmb/password")
@@ -463,7 +468,7 @@ def main():
     parser.add_argument("--swift-auth", action="store_true", help="Run the Swift signed-session interoperability test")
     parser.add_argument("--swift-auth311", action="store_true", help="Run the opt-in encrypted SMB3.1.1 session fixture")
     parser.add_argument("--swift-cli", action="store_true", help="Run the macOS usmb read-only CLI fixture")
-    parser.add_argument("--swift-guest", action="store_true", help="Run guest CLI against isolated optional-signing and mandatory-signing SMB2_10 fixtures")
+    parser.add_argument("--swift-guest", action="store_true", help="Run guest CLI and retained-file API against isolated SMB2_10 fixtures")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("--port must be a high port (1024–65535)")
