@@ -52,6 +52,10 @@ On December 24, 2026, a macOS client built from the combined 1.2.0 changes verif
 
 The isolated Samba 4.25.3 SMB 2.1 fixture accepted a credential-free anonymous request without setting the guest/null session flags; uSMB reported this session as unsigned and unclassified, not authenticated. Visible disk-share enumeration, listing, metadata, exact file and range reads passed. The protected share refused anonymous access; a reference client attempting to write to the public read-only fixture was denied and the target remained absent. Authenticated signed access still succeeded and a credential-bearing request mapped to guest was rejected. A separate mandatory-signing fixture refused the guest path. This is container-only evidence: physical NAS, Windows guest access and iPhone guest access remain unverified.
 
+## 1.3.0 retained file handles (isolated testing)
+
+On December 25, 2026, Samba 4.25.3 on the digest-pinned multi-architecture Fedora image passed the isolated seven-case reference matrix. The public signed SMB 2.1 API read a synthetic 1,048,699-byte Unicode-path file using both one-shot and retained-handle ranges, matched its SHA-256, repeated a nonsequential range, and verified EOF. The explicitly opted-in guest route passed retained-handle random reads and EOF on a separate guest fixture; the mandatory-signing fixture still rejected guest access. Synthetic wire tests verify a single opening for repeated reads, 64-bit size and offsets including >4 GiB, serialization, close/disconnect, stale handles and fail-closed errors. These tests do not establish actual media-player throughput, file integrity against concurrent modification, or physical-client/server compatibility for the new API.
+
 ## Automated checks
 
 - macOS Swift unit tests and opt-in live container suite.

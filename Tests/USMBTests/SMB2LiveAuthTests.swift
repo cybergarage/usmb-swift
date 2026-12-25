@@ -128,6 +128,40 @@ final class SMB2LiveAuthTests: XCTestCase {
             throw error
         }
 
+        // Use the same synthetic large file via a retained server handle.
+        let stream = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
+        do {
+            let opened = try await stream.openFile(components: ["media", "日本語", "標本.bin"])
+            XCTAssertEqual(opened.size, 1_048_699)
+            // Seek before the sequential read, then check the same range
+            // against the independently hashed sequential stream.
+            let seek = try await stream.read(opened, offset: 1_000_000, maximumBytes: 127)
+            XCTAssertEqual(seek.fileSizeAtOpen, opened.size)
+            XCTAssertEqual(seek.data.count, 127)
+            var hash = SHA256()
+            var position: UInt64 = 0
+            var repeatedRange = Data()
+            while position < opened.size {
+                let part = try await stream.read(opened, offset: position, maximumBytes: min(61_440, stream.maximumReadBytes))
+                guard !part.data.isEmpty else { throw FixtureError.unexpectedEOF }
+                hash.update(data: part.data)
+                let end = position + UInt64(part.data.count)
+                let startOverlap = max(position, 1_000_000)
+                let endOverlap = min(end, 1_000_127)
+                if startOverlap < endOverlap {
+                    repeatedRange.append(part.data.subdata(in: Int(startOverlap - position)..<Int(endOverlap - position)))
+                }
+                position = end
+            }
+            XCTAssertEqual(position, opened.size)
+            XCTAssertEqual(seek.data, repeatedRange)
+            XCTAssertEqual(Data(hash.finalize()), hex("d4e7800f05aa53526c4c2abe9ee5af6850873e2505482daf20c74e140f93d0e3"))
+            let eof = try await stream.read(opened, offset: position, maximumBytes: 1)
+            XCTAssertTrue(eof.data.isEmpty)
+            try await stream.closeFile(opened)
+            try await stream.disconnect()
+        } catch { await stream.close(); throw error }
+
         let denied = try await SMB21ReadOnlyClient.connect(to: endpoint, credentials: credentials)
         do {
             _ = try await denied.read(components: ["media", "denied.txt"], offset: 0, maximumBytes: 64)
@@ -159,6 +193,34 @@ final class SMB2LiveAuthTests: XCTestCase {
         return (entries, 10)
     }
 
+}
+
+@MainActor
+final class SMB2LiveGuestFileTests: XCTestCase {
+    func testGuestPersistentFileOnIsolatedSamba() async throws {
+        guard let portText = ProcessInfo.processInfo.environment["USMB_TEST_GUEST_LOOPBACK_PORT"]
+        else { throw XCTSkip("Run the isolated Samba harness with --swift-guest") }
+        guard let port = UInt16(portText), port >= 1024 else { return XCTFail("Invalid fixture port") }
+        let target = try SMB21ReadOnlyClient.GuestEndpoint(host: "127.0.0.1", port: port, share: "public-photos",
+                                                          trust: .callerAcceptsUnsignedUnauthenticatedLocalEndpoint)
+        let client = try await SMB21ReadOnlyClient.connectGuest(to: target)
+        do {
+            XCTAssertNotEqual(client.access, .signedAuthenticated)
+            let expected = Data("uSMB interoperability fixture\n".utf8)
+            let file = try await client.openFile(components: ["nested", "sample.txt"])
+            XCTAssertEqual(file.size, UInt64(expected.count))
+            let tail = try await client.read(file, offset: 5, maximumBytes: 7)
+            let head = try await client.read(file, offset: 0, maximumBytes: 5)
+            let whole = try await client.read(file, offset: 0, maximumBytes: 4096)
+            let eof = try await client.read(file, offset: file.size, maximumBytes: 1)
+            XCTAssertEqual(tail.data, expected.subdata(in: 5..<12))
+            XCTAssertEqual(head.data, expected.prefix(5))
+            XCTAssertEqual(whole.data, expected)
+            XCTAssertEqual(whole.fileSizeAtOpen, file.size)
+            XCTAssertTrue(eof.data.isEmpty)
+            try await client.disconnect() // Closes active guest file gracefully.
+        } catch { await client.close(); throw error }
+    }
 }
 
 func readDisposablePassword(_ path: String) throws -> String {

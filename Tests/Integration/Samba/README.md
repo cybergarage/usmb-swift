@@ -1,6 +1,6 @@
 # Isolated Samba interoperability fixture
 
-This developer-only harness is part of [#2](https://github.com/cybergarage/usmb-swift/issues/2). Nothing is linked to or required by the shipped Swift package. It uses a digest-pinned [Samba-in-Kubernetes Fedora image](https://github.com/samba-in-kubernetes/samba-container/blob/master/images/server/Containerfile.fedora) containing Samba and its reference client. The OCI index in `image.lock` includes linux/amd64 and linux/arm64. Each successful run records the actual `smbd --version`, dialect, protection profile, and fixture hash. Review the pinned image and patch level before first use and pin a new digest deliberately when updating.
+This developer-only harness is part of [#2](https://github.com/cybergarage/usmb-swift/issues/2). Nothing is linked to or required by the shipped Swift package. It uses a digest-pinned [Samba-in-Kubernetes Fedora image](https://github.com/samba-in-kubernetes/samba-container/blob/master/images/server/Containerfile.fedora) containing Samba and its reference client. The OCI index in `image.lock` includes linux/amd64 and linux/arm64. Each successful run records the actual `smbd --version`, dialect, protection profile, and fixture hash. Review the pinned image and patch level before first use and pin a new digest deliberately when updating. The former digest was unavailable from the registry on December 25, 2026 (CI manifest unknown); the lock now selects the official default-fedora-any OCI index, not its architecture-specific child. Recheck image availability and both manifest platforms on fixture refresh; never fall back to a mutable tag.
 
 ## Run
 
@@ -45,7 +45,7 @@ python3 harness.py --dialect SMB2_10 --protection sign --swift-auth
 
 This runs only against the isolated, loopback-published Samba fixture. The harness generates a password per run and passes only the path to an owner-only temporary file to Swift. The file and labeled container are removed when the harness exits normally, on test failure, or on a handled interrupt. The fixture exercises the public SMB 2.1 read-only client for signed tree connection, root/nested/multi-page listing, file size metadata, bounded range read and EOF of `nested/sample.txt`, close, and graceful signed disconnect/logoff. It also retains the internal exact-share scope check. It then requires Samba to reject a wrong password. It supports reciprocal SPNEGO mechListMIC for the NTLM-only, no-key-exchange profile per [RFC 4178 §5](https://www.rfc-editor.org/rfc/rfc4178#section-5), [MS-NLMP SIGNKEY](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/524cdccb-563e-4793-92b0-7bc321fce096) and [extended-session-security MAC](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-nlmp/a92716d5-d164-4960-9e15-300f4eef44a8).
 
-The Swift SMB2.1 fixture also consumes a deterministic 1,048,699-byte file under a Japanese path in bounded chunks, verifies its SHA-256 across repeated reads and EOF, and checks that an unprivileged account cannot read the mode-000 sibling. Connection loss and timeout are injected deterministically in the Swift transport fixture; cancellation and cleanup are checked there as well.
+The Swift SMB2.1 fixture also consumes a deterministic 1,048,699-byte file under a Japanese path in bounded chunks, verifies its SHA-256 across both one-shot and retained-handle reads, repeats a nonsequential seek range, verifies EOF, and checks that an unprivileged account cannot read the mode-000 sibling. Connection loss and timeout are injected deterministically in the Swift transport fixture; cancellation and cleanup are checked there as well.
 
 The SMB 2.1 harness exercises the internal explicit-trust NTLMv2 provider and reciprocal SPNEGO MIC using the disposable endpoint only. No default provider, macOS credential-store access, production support or independent NTLM server identity proof is provided. The live test is opt-in; CI runs the synthetic MIC tests and the existing isolated Samba reference matrix independently.
 
@@ -81,7 +81,7 @@ python3 harness.py --dialect SMB2_10 --protection sign --swift-cli
 
 The signed loopback-only test covers help and missing trust, no-echo credential prompts in a controlling pseudo-terminal, credential stdin without secrets in argv/environment, Japanese NDJSON listing, file size and exact binary full/range output, and wrong-password failure. The disposable fixture password is never printed.
 
-### Explicit guest CLI regression (macOS)
+### Explicit guest CLI and persistent-file API regression (macOS)
 
 ```sh
 python3 Tests/Integration/Samba/harness.py --dialect SMB2_10 --protection sign --swift-guest --port 11445
@@ -91,6 +91,6 @@ Uses two disposable, loopback-only Samba fixtures: optional signing with a
 guest-only synthetic share (the authenticated-only fixture remains protected),
 then a normal mandatory-signing server. Verifies guest visible-share
 enumeration, hidden-share exclusion, list/stat/exact full and bounded range
-reads, private-share rejection, signed route continuity, guest downgrade
+reads, retained-handle seeking and EOF through the public Swift API, private-share rejection, signed route continuity, guest downgrade
 rejection and early refusal when signing is required. No host Samba, NAS,
 Windows machine, OS security setting, or production credentials are changed.

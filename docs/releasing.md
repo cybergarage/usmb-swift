@@ -12,6 +12,10 @@ Before publishing:
 4. With release authorization, publish the new semantic-version GitHub release at the verified main commit and check the public tag and release. SwiftPM resolves Git version tags as semantic versions; the dependency specification uses a numeric version such as `1.1.0`. See [SwiftPM publication](https://docs.swift.org/main/documentation/packagemanagerdocs/releasingpublishingapackage/).
 5. From an independent consumer package or Xcode project resolve the version-tagged dependency; verify the library can be imported and built. Do not move a published tag to correct defects; use a new version.
 
+## 1.3.0 release notes
+
+Add `openFile(components:)`, `read(_:offset:maximumBytes:)` and `closeFile(_:)` for one retained read-only file on a connection. This permits sequential byte-range consumption and arbitrary seeks without reopening for every chunk. Existing path-based calls keep their behavior. The opening size is metadata, not a snapshot, and the retained handle is not durable across reconnects. The 64 KiB request limit, signed default, separate explicit guest mode and dependency-free scope are unchanged. See [client API](api.md#process-a-file-without-buffering-it-all).
+
 ## 1.2.1 release notes
 
 Explicit credential-free guest/anonymous SMB 2.1 access for trusted local IPv4 literals. The authenticated API remains mandatory-signed; guest connections are unsigned, unencrypted and separately authorized. No automatic downgrade. See [guest access](guest-access.md) and [the isolated Samba interoperability results](compatibility.md#121-guest-access-isolated-testing). No physical guest NAS or iPhone compatibility claim is made.

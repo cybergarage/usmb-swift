@@ -133,11 +133,26 @@ public actor SMB21ReadOnlyClient {
         public let fileSizeAtOpen: UInt64
     }
 
+    /// An opaque open regular-file handle scoped to the client that opened it.
+    public struct File: Equatable, Sendable {
+        fileprivate let handle: SMB21SignedSession.ReadFile
+
+        /// The size reported when the file was opened, not a snapshot guarantee.
+        public var size: UInt64 { handle.size }
+    }
+
+    /// Local validation errors for a persistent open-file handle. These do not
+    /// invalidate the client. The existing SMB21ReadOnlyError cases are unchanged.
+    public enum FileHandleError: Error, Equatable, Sendable {
+        case fileAlreadyOpen, inactiveFile
+    }
+
     private enum State: Equatable { case idle, busy, closed }
     private let session: SMB21SignedSession
     private let tree: SMB21SignedSession.DiskTree
     private var state = State.idle
     private var directory: Directory?
+    private var file: File?
     public nonisolated let access: SMB21SessionAccess
     public nonisolated let maximumReadBytes: Int
     public nonisolated let maximumDirectoryPageBytes: Int
@@ -186,6 +201,7 @@ public actor SMB21ReadOnlyClient {
     public func openDirectory(components: [String] = []) async throws -> Directory {
         try requireIdle()
         guard directory == nil else { throw SMB21ReadOnlyError.directoryAlreadyOpen }
+        guard file == nil else { throw FileHandleError.fileAlreadyOpen }
         let path: SMB2ReadOnlyPath? = components.isEmpty ? nil : try Self.path(components)
         state = .busy
         let handle = try await perform {
@@ -259,26 +275,76 @@ public actor SMB21ReadOnlyClient {
         return result
     }
 
-    /// Gracefully closes any open directory, then sends protected (signed in authenticated mode) disconnect
-    /// and logoff. Use `close()` to abort an in-flight operation immediately.
+    /// Opens an existing regular file with read-only access and retains its
+    /// server handle. Close it before opening a directory or another file.
+    public func openFile(components: [String]) async throws -> File {
+        try requireFileSlot()
+        let path = try Self.path(components)
+        state = .busy
+        let handle = try await perform {
+            try await self.session.openReadOnly(path, on: self.tree)
+        }
+        try finishOperation()
+        let opened = File(handle: handle)
+        file = opened
+        return opened
+    }
+
+    /// Reads one bounded byte range from an already open regular file. Offsets
+    /// may be nonsequential. Empty means EOF; a short nonempty read alone does
+    /// not establish EOF. File size is the value observed on opening, not a
+    /// new stat or a guarantee against concurrent modifications.
+    public func read(_ handle: File, offset: UInt64, maximumBytes: Int) async throws -> FileRead {
+        try requireIdle()
+        guard file == handle else { throw FileHandleError.inactiveFile }
+        guard (1...maximumReadBytes).contains(maximumBytes), offset <= UInt64.max - UInt64(maximumBytes)
+        else { throw SMB21ReadOnlyError.invalidRange }
+        state = .busy
+        let bytes = try await perform {
+            try await self.session.read(handle.handle, offset: offset, count: maximumBytes)
+        }
+        try finishOperation()
+        return FileRead(data: bytes, fileSizeAtOpen: handle.size)
+    }
+
+    /// Releases an open file. A stale or another client's handle is rejected
+    /// locally without affecting the connection or sending a wire request.
+    public func closeFile(_ handle: File) async throws {
+        try requireIdle()
+        guard file == handle else { throw FileHandleError.inactiveFile }
+        state = .busy
+        try await perform {
+            try await self.session.closeFile(handle.handle)
+        }
+        try finishOperation()
+        file = nil
+    }
+
+    /// Gracefully closes any open file or directory, then sends protected
+    /// (signed in authenticated mode) disconnect and logoff. Use `close()`
+    /// to abort an in-flight operation immediately.
     public func disconnect() async throws {
         if state == .closed { return }
         try requireIdle()
         let active = directory
+        let activeFile = file
         state = .busy
         try await perform {
             if let active { try await self.session.closeDirectory(active.handle) }
+            if let activeFile { try await self.session.closeFile(activeFile.handle) }
             try await self.session.disconnectDisk(self.tree)
             try await self.session.logoff()
         }
         try finishOperation()
         directory = nil
+        file = nil
         state = .closed
     }
 
     public func close() async {
         state = .closed
         directory = nil
+        file = nil
         await session.close()
     }
 
@@ -298,6 +364,7 @@ public actor SMB21ReadOnlyClient {
     private func requireFileSlot() throws {
         try requireIdle()
         guard directory == nil else { throw SMB21ReadOnlyError.directoryAlreadyOpen }
+        guard file == nil else { throw FileHandleError.fileAlreadyOpen }
     }
 
     // Keep the busy state through any hop back to the caller, then commit
