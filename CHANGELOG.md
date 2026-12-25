@@ -2,9 +2,9 @@
 
 All notable releases will be recorded here.
 
-## Unreleased
+## 1.3.0 — retained read-only file handles
 
-- Add a public persistent read-only file handle API for sequential ranges and seeking without re-opening each range. Existing path-based file calls remain unchanged. No new dependencies, write access, protocol or trust fallback.
+- Add a public persistent read-only file handle API for sequential ranges and seeking without re-opening each range. Existing path-based file calls remain unchanged. No new dependencies, write access, protocol or trust fallback. Refresh the unavailable test-only Samba image to the official multi-architecture OCI index; no distributed dependency changes.
 
 ## 1.2.1 — explicit guest access
 
